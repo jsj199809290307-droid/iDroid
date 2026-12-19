@@ -5,7 +5,8 @@
 // step is done, on the device and on a computer alike:
 //
 //	fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL]   all of it (what the app runs)
-//	fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] DIR      the shared cache (cache.go)
+//	fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] [-camera-inventory FILE] DIR
+//	                                                         the shared cache (cache.go)
 //	fwprep registry DEVICETREE OUT.bin                       the IOKit registry (registry.go)
 //	fwprep registry -root DIR [DEVICETREE]                   the root's, again if an older fwprep
 //	                                                         made it (what the app runs at boot)
@@ -83,7 +84,7 @@ func usage() {
        fwprep dmg IMAGE DEST
        fwprep mac-apps HOME NAME.dmg
        fwprep decrypt IMAGE.aea OUT
-       fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] DIR
+       fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] [-camera-inventory FILE] DIR
        fwprep camera ROOT PROVIDER CAPABILITIES.json [--no-microphone]
        fwprep registry DEVICETREE OUT.bin
        fwprep registry -root DIR [DEVICETREE]

@@ -733,7 +733,6 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
         NSArray *previous = nil;
         pthread_mutex_lock(&state->lock);
         active = (state->session == session && state->control != 0);
-        int control = active ? state->control - 1 : -1;
         if (active && (!outputs || state->outputsChanged)) {
           previous = outputs;
           outputs = [stream_outputs(state->properties, &state->hasStillOutput, false) retain];
@@ -749,8 +748,10 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
           base = CMClockGetTime(CMClockGetHostTimeClock());
         }
         CMTime pts = CMTimeAdd(base, CMTimeMake(ts - first, 1000000000));
-        if (frames % 60 == 0 && control >= 0)
-          stream_send_stats(control, frames, (uint32_t)count, noBuffer);
+        // The pump owns fd until it exits. state->control can be closed by stop_stream and
+        // its number reused before this send, so statistics never go through that copy.
+        if (frames % 60 == 0)
+          stream_send_stats(fd, frames, (uint32_t)count, noBuffer);
         NSDictionary *limits = captureLimits;
         if (kind == 0) {
           if (cameraEncoderStarting()) {

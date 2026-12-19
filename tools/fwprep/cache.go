@@ -1718,6 +1718,16 @@ func discardCacheFile(name string) bool {
 // use for (the symbols, the atlas).
 func prepareCache(dir string, o Options, progress func(done, total int)) error {
 	selectCodePatches(dir)
+	// Generated CameraUI patches are transitions, not one-way preparation steps. Defer them
+	// to cacheCmd's patchCache pass, which applies them with their previous forms and records
+	// the firmware's originals for a later inventory change.
+	static := activePatches[:0]
+	for _, p := range activePatches {
+		if !p.camera {
+			static = append(static, p)
+		}
+	}
+	activePatches = static
 	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
 		return err
@@ -1885,6 +1895,29 @@ func legacyCameraOriginals(dir string) map[uint64]uint32 {
 	return words
 }
 
+// cameraLegacyOriginal returns the firmware's words for p from a pre-state-file restore
+// record, but only when that record covers p's whole range and hashes to the digest p was
+// made for. A partial or unrelated restore record proves nothing: in particular, missing
+// words must not become zero-filled "originals" that bypass verification and are later
+// written back over CameraUI.
+func cameraLegacyOriginal(p *codePatch, legacy map[uint64]uint32) []uint32 {
+	orig := make([]uint32, len(p.words))
+	raw := make([]byte, len(orig)*4)
+	for j := range orig {
+		word, ok := legacy[p.addr+4*uint64(j)]
+		if !ok {
+			return nil
+		}
+		orig[j] = word
+		le.PutUint32(raw[j*4:], word)
+	}
+	sum := sha256.Sum256(raw)
+	if p.sum == "" || hex.EncodeToString(sum[:]) != p.sum {
+		return nil
+	}
+	return orig
+}
+
 // cameraPatchTransitions attaches the previous generated state to the selected camera
 // patches and queues restores for overrides the inventory dropped, returning the state
 // recordCameraPatchState folds the run into.
@@ -1907,13 +1940,10 @@ func cameraPatchTransitions(dir string) map[uint64]cameraPatchState {
 		if st, ok := state[activePatches[i].addr]; ok {
 			activePatches[i].previous = st.Curr
 		} else if len(legacy) > 0 {
-			// A root patched before the state file existed: the restore file proves the
-			// firmware's own words, so any generated form is a valid base.
-			orig := make([]uint32, len(activePatches[i].words))
-			for j := range orig {
-				orig[j] = legacy[activePatches[i].addr+4*uint64(j)]
-			}
-			activePatches[i].original = orig
+			// A root patched before the state file existed: a complete, digest-verified
+			// restore record proves the firmware's own words, so an earlier generated
+			// form is a valid base. Anything else uses the ordinary verification.
+			activePatches[i].original = cameraLegacyOriginal(&activePatches[i], legacy)
 		}
 	}
 	for addr, st := range state {
@@ -2263,6 +2293,7 @@ func cacheCmd(args []string) error {
 	fl := flag.NewFlagSet("cache", flag.ExitOnError)
 	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
 	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
+	fl.StringVar(&cameraInventoryOverride, "camera-inventory", "", "the camera inventory for a standalone cache directory")
 	o := HostOptions()
 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
 	fl.BoolVar(&o.SoftPacga, "softpacga", o.SoftPacga, "have ikernel compute PACGA, for a device whose cores do not agree on it (the default on such a device)")
@@ -2281,5 +2312,8 @@ func cacheCmd(args []string) error {
 			return err
 		}
 	}
-	return prepareCache(dir, o, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) })
+	if err := prepareCache(dir, o, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) }); err != nil {
+		return err
+	}
+	return patchCache(dir)
 }

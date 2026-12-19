@@ -713,6 +713,92 @@ func TestCamera4KCachePatches(t *testing.T) {
 	}
 }
 
+// A standalone full preparation defers generated camera patches to the patchCache pass:
+// preparing without an inventory must not install the 4K30 refusal without its originals.
+// The following patch-only pass records the refusal, and a later UHD inventory removes it.
+func TestStandalonePreparationDefersCameraPatches(t *testing.T) {
+	oldCode, oldPatches, oldParams, oldUUID := codePatches, activePatches, activeCameraPatchParams, activeCacheUUID
+	defer func() {
+		codePatches, activePatches, activeCameraPatchParams, activeCacheUUID = oldCode, oldPatches, oldParams, oldUUID
+	}()
+	codePatches = nil // keep this fake cache independent of the static patch list
+
+	dir := t.TempDir()
+	id, err := hex.DecodeString(phoneCacheUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := make([]byte, 0x1000+8)
+	copy(cache, "dyld_v1  arm64e")
+	copy(cache[0x58:], id)
+	le.PutUint32(cache[0x10:], 0x100)
+	le.PutUint32(cache[0x14:], 1)
+	le.PutUint64(cache[0x100:], is4k30Supported)
+	le.PutUint64(cache[0x108:], 8)
+	le.PutUint64(cache[0x110:], 0x1000)
+	le.PutUint32(cache[0x1000:], 0xD503201F)
+	le.PutUint32(cache[0x1004:], 0xD503201F)
+	path := filepath.Join(dir, "dyld_shared_cache_arm64e")
+	if err := os.WriteFile(path, cache, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareCache(dir, Options{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	cache, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := le.Uint32(cache[0x1000:]); got != 0xD503201F {
+		t.Fatalf("preparation installed the 4K30 refusal: %#08x", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, cameraPatchStateFile)); !os.IsNotExist(err) {
+		t.Fatal("preparation recorded a camera transition it did not make")
+	}
+
+	// The patch-only pass cacheCmd runs after preparation. Give the generated patch the
+	// fake firmware bytes' digest, as the real one has the real firmware's digest.
+	selectCodePatches(dir)
+	state := cameraPatchTransitions(dir)
+	for i := range activePatches {
+		p := &activePatches[i]
+		if !p.camera {
+			continue
+		}
+		off := 0x1000 + p.addr - is4k30Supported
+		sum := sha256.Sum256(cache[off : off+uint64(len(p.words))*4])
+		p.sum = hex.EncodeToString(sum[:])
+	}
+	if _, err := applyCodePatches(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordCameraPatchState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	if got := le.Uint32(cache[0x1000:]); got != 0x52800000 {
+		t.Fatalf("patch-only pass did not install the refusal: %#08x", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "camera-capabilities.json"),
+		[]byte(`{"Back Camera":{"videoWidth":3840,"videoHeight":2160}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	selectCodePatches(dir)
+	state = cameraPatchTransitions(dir)
+	if _, err := applyCodePatches(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordCameraPatchState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	if got := le.Uint32(cache[0x1000:]); got != 0xD503201F {
+		t.Fatalf("UHD inventory did not restore the getter: %#08x", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, cameraPatchStateFile)); !os.IsNotExist(err) {
+		t.Fatal("the restored getter is still recorded as overridden")
+	}
+}
+
 func TestMacIconIndexUpgrade(t *testing.T) {
 	old := activePatches
 	defer func() { activePatches = old }()
@@ -1411,6 +1497,50 @@ func TestCameraInventoryInCachePatchStamp(t *testing.T) {
 	}
 }
 
+// A restore file left by a pre-state-file build is proof of the firmware's words only where
+// it covers the patch's complete range and those words match its digest. A partial record
+// must not supply zero-filled originals, nor a wrong record bypass ordinary verification.
+func TestCameraLegacyRestoreMustVerifyOriginals(t *testing.T) {
+	oldPatches, oldUUID := activePatches, activeCacheUUID
+	defer func() { activePatches, activeCacheUUID = oldPatches, oldUUID }()
+
+	const addr = uint64(0x1BF3D1DA0)
+	orig := []uint32{0xD503201F, 0xD65F03C0}
+	raw := make([]byte, len(orig)*4)
+	for i, word := range orig {
+		le.PutUint32(raw[i*4:], word)
+	}
+	digest := sha256.Sum256(raw)
+	for _, c := range []struct {
+		name  string
+		words map[uint64]uint32
+		want  []uint32
+	}{
+		{"complete and verified", map[uint64]uint32{addr: orig[0], addr + 4: orig[1]}, orig},
+		{"partial", map[uint64]uint32{addr: orig[0]}, nil},
+		{"wrong words", map[uint64]uint32{addr: 0xD503201F, addr + 4: 0x52800000}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			activeCacheUUID = phoneCacheUUID
+			activePatches = []codePatch{{addr: addr, camera: true, sum: hex.EncodeToString(digest[:]),
+				words: []uint32{0x52800020, 0xD65F03C0}}}
+			var restore strings.Builder
+			restore.WriteString("uuid " + phoneCacheUUID + "\n")
+			for a, word := range c.words {
+				fmt.Fprintf(&restore, "%x %08x\n", a, word)
+			}
+			if err := os.WriteFile(filepath.Join(dir, restoreFile), []byte(restore.String()), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cameraPatchTransitions(dir)
+			if got := activePatches[0].original; !slices.Equal(got, c.want) {
+				t.Fatalf("legacy originals = %#v, want %#v", got, c.want)
+			}
+		})
+	}
+}
+
 // A changed inventory re-patches an already patched cache, and removing it restores the
 // firmware's own words: the generated forms are transitions, not one-way patches.
 func TestCameraPatchTransitions(t *testing.T) {
@@ -1495,10 +1625,27 @@ func TestCameraPatchTransitions(t *testing.T) {
 		return math.Float64frombits(bits)
 	}
 	firstPass := true
+	legacySums := false
 	apply := func(zoom float64) {
 		t.Helper()
 		writeInventory(zoom)
 		selectCodePatches(dir)
+		if legacySums {
+			// The restore file's NOP words stand in for the firmware's originals: their
+			// digest is what a real patch's sum would match in this situation.
+			for i := range activePatches {
+				p := &activePatches[i]
+				if !p.camera {
+					continue
+				}
+				raw := make([]byte, len(p.words)*4)
+				for j := range p.words {
+					le.PutUint32(raw[j*4:], 0xD503201F)
+				}
+				sum := sha256.Sum256(raw)
+				p.sum = hex.EncodeToString(sum[:])
+			}
+		}
 		state := cameraPatchTransitions(dir)
 		for i := range activePatches {
 			p := &activePatches[i]
@@ -1577,6 +1724,7 @@ func TestCameraPatchTransitions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, restoreFile), []byte(restore.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	legacySums = true
 	apply(2.5) // rejected as "not the code it was made for" without the legacy path
 	if got := teleStub(); got != 2.5 {
 		t.Fatalf("legacy transition: telephoto stub = %g, want 2.5", got)

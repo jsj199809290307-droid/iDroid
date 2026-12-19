@@ -425,7 +425,7 @@ final class CameraLink implements Closeable {
                     Log.w("iDroidCamera", "camera " + source.id + " cannot be opened directly", e);
                 }
             }
-        } catch (CameraAccessException | SecurityException e) {
+        } catch (CameraAccessException | SecurityException | IllegalArgumentException e) {
             Log.w("iDroidCamera", "Cannot open requested camera", e);
             if (e instanceof CameraAccessException) {  // in use elsewhere, for now
                 lose();
@@ -478,25 +478,29 @@ final class CameraLink implements Closeable {
     }
 
     // The size of the continuous (repeating) stream, as opposed to the still burst's: the
-    // profile's video formats are advertised from it, never from the still size. It is UHD where
-    // Camera2 streams that YUV output at 30 fps or faster (so 4K is offered only where the
-    // repeating stream really carries those pixels, not a 1080p upscale), else the preview
-    // size, which Camera2 bounds by the display and 1080p.
+    // profile's video formats are advertised from it, never from the still size. Check the
+    // standard recording sizes directly, independently of the display and of the viewfinder's
+    // crop heuristic. UHD is offered only where Camera2 streams that YUV output at 30 fps or
+    // faster (not a 1080p upscale), and is left out on memory-constrained phones. The preview
+    // size remains the conservative fallback for a camera with none of the standard sizes.
     private static Size videoSize(Context context, CameraCharacteristics info, Size[] sizes) {
-        Size uhd = constrainedMemory(context) ? null : uhdStreamSize(info, sizes);
-        return uhd != null ? uhd : previewSize(context, sizes);
+        Size[] standard = {new Size(3840, 2160), new Size(1920, 1080), new Size(1280, 720)};
+        for (Size size : standard) {
+            if (constrainedMemory(context) && size.equals(standard[0])) continue;
+            if (recordingSizeAt30(info, sizes, size)) return size;
+        }
+        return previewSize(context, sizes);
     }
 
-    private static Size uhdStreamSize(CameraCharacteristics info, Size[] sizes) {
+    private static boolean recordingSizeAt30(CameraCharacteristics info, Size[] sizes, Size wanted) {
         StreamConfigurationMap map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-        if (map == null || sizes == null) return null;
-        Size uhd = new Size(3840, 2160);
+        if (map == null || sizes == null) return false;
         for (Size size : sizes) {
-            if (!size.equals(uhd)) continue;
+            if (!size.equals(wanted)) continue;
             long min = map.getOutputMinFrameDuration(ImageFormat.YUV_420_888, size);
-            if (min > 0 && min <= 34000000L) return size;
+            if (min > 0 && min <= 34000000L) return true;
         }
-        return null;
+        return false;
     }
 
     private static boolean constrainedMemory(Context context) {
@@ -575,7 +579,12 @@ final class CameraLink implements Closeable {
     /** The first back camera with a focal length and sensor size: the wide reference (1x). */
     private static CameraCharacteristics wideReference(CameraManager manager) throws CameraAccessException {
         for (String id : manager.getCameraIdList()) {
-            CameraCharacteristics c = manager.getCameraCharacteristics(id);
+            CameraCharacteristics c;
+            try {
+                c = manager.getCameraCharacteristics(id);
+            } catch (IllegalArgumentException e) {
+                continue; // the camera disappeared after getCameraIdList()
+            }
             Integer facing = c.get(CameraCharacteristics.LENS_FACING);
             if (facing == null || facing != CameraCharacteristics.LENS_FACING_BACK) continue;
             float[] f = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
@@ -841,7 +850,12 @@ final class CameraLink implements Closeable {
     private static List<String> telephotoCandidates(CameraManager manager) throws CameraAccessException {
         java.util.Set<String> candidates = new java.util.LinkedHashSet<>();
         for (String id : manager.getCameraIdList()) {
-            CameraCharacteristics info = manager.getCameraCharacteristics(id);
+            CameraCharacteristics info;
+            try {
+                info = manager.getCameraCharacteristics(id);
+            } catch (IllegalArgumentException e) {
+                continue; // the camera disappeared after getCameraIdList()
+            }
             Integer facing = info.get(CameraCharacteristics.LENS_FACING);
             if (facing == null || facing != CameraCharacteristics.LENS_FACING_BACK) continue;
             candidates.add(id);
@@ -979,7 +993,12 @@ final class CameraLink implements Closeable {
         String id = telephotoPhysicalId(manager);
         Log.i("iDroidCamera", "telephotoLens physical id=" + id);
         if (id == null) return null;
-        CameraCharacteristics info = manager.getCameraCharacteristics(id);
+        CameraCharacteristics info;
+        try {
+            info = manager.getCameraCharacteristics(id);
+        } catch (IllegalArgumentException e) {
+            return null; // the telephoto disappeared after discovery
+        }
         Size[] sizes = yuvSizes(info);
         if (sizes == null) return null;
         Size still = stillSize(context, info, sizes);
