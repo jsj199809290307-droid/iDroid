@@ -507,20 +507,29 @@ final class CameraLink implements Closeable {
         return previewSize(context, sizes);
     }
 
-    // The largest standard YUV size this lens can actually stream at 60 fps. Both conditions
-    // matter: the output's frame duration, and an AE range whose upper end is 60 fps. Prefer
-    // a fixed [60,60] range at run time, but a variable range ending at 60 is usable too.
+    // The largest standard YUV size to offer for 60 fps. Metadata alone cannot disprove support:
+    // the Xiaomi 14 Pro lists 33.3 ms frame durations and only 30 fps AE ranges even though its
+    // 1080p60 stream works. Try the high-rate session and rebuild at 30 fps if Camera2 rejects it.
     private static Size video60Size(CameraCharacteristics info, Size[] sizes) {
-        if (supportedFpsRange(info, 60) == null) return null;
         for (Size size : new Size[]{new Size(1920, 1080), new Size(1280, 720)})
-            if (recordingSizeAt(info, sizes, size, 17000000L)) return size;
+            if (recordingSizeAt(info, sizes, size, 34000000L)) return size;
         return null;
     }
 
     private static Range<Integer> supportedFpsRange(CameraCharacteristics info, int fps) {
-        Range<Integer>[] ranges = info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-        if (ranges == null) return null;
+        Range<Integer> best = selectFpsRange(info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES), fps);
+        // High-speed video is advertised separately where the phone exposes it. Where neither
+        // list contains the requested rate, try the fixed range and let configureSession's
+        // 30 fps fallback handle a rejection; metadata on the Xiaomi 14 Pro stops at 30 fps.
+        StreamConfigurationMap map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        Range<Integer> highSpeed = selectFpsRange(map == null ? null : map.getHighSpeedVideoFpsRanges(), fps);
+        if (highSpeed != null && (best == null || highSpeed.getLower() > best.getLower())) best = highSpeed;
+        return best != null ? best : new Range<>(fps, fps);
+    }
+
+    private static Range<Integer> selectFpsRange(Range<Integer>[] ranges, int fps) {
         Range<Integer> best = null;
+        if (ranges == null) return null;
         for (Range<Integer> range : ranges) {
             if (range == null || range.getUpper() != fps || range.getLower() > fps) continue;
             if (range.getLower() == fps) return range;
