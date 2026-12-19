@@ -82,6 +82,65 @@ static void test_dynamic_outputs(void) {
   }
 }
 
+static void init_stream(void);
+
+static void test_larger_output_restarts(void) {
+  @autoreleasepool {
+    memset(&state, 0, sizeof(state));
+    init_stream();
+    CFTypeRef stream = CFSTR("larger-output");
+    state.device = "/dev/null";  // the reopened pump reaches EOF without more source frames
+    state.port = CFRetain(CFSTR("PortTypeFront"));
+    __block int previews = 0, enlarged = 0;
+    NSDictionary *previewOnly = @{@"PrimaryScaler": @YES, @"Extra": @NO};
+    NSDictionary *both = @{@"PrimaryScaler": @YES, @"Extra": @YES};
+    FrameHandler preview = ^(CVPixelBufferRef image, CMTime pts) {
+      assert(CVPixelBufferGetWidth(image) == 1440 && CVPixelBufferGetHeight(image) == 1080);
+      if (++previews == 1)
+        set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)both);
+    };
+    FrameHandler data = ^(CVPixelBufferRef image, CMTime pts) {
+      // An old 1440x1080 source frame must never be scaled into this new larger pool.
+      enlarged++;
+    };
+    NSDictionary *handlers = @{@"PrimaryScaler": @{@"PixelBufferHandler": [[preview copy] autorelease]},
+                               @"Extra": @{@"PixelBufferHandler": [[data copy] autorelease]}};
+    NSDictionary *configs = @{@"PrimaryScaler": configuration(1440, 1080),
+                              @"Extra": configuration(1920, 1080)};
+    set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)handlers);
+    set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)configs);
+    set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)previewOnly);
+
+    FILE *input = tmpfile();
+    assert(input);
+    struct FrameSize sizes[] = {{1440, 1080}, {1440, 1080}};
+    assert(fwrite(sizes, sizeof sizes, 1, input) == 1);
+    size_t length = 1440 * 1080 * 3 / 2;
+    uint8_t *pixels = malloc(length);
+    memset(pixels, 42, length);
+    for (int i = 0; i < 2; ++i) {
+      uint8_t tag = 0;
+      int64_t ts = 1000000000LL + i * 33333333LL;
+      assert(fwrite(&tag, 1, 1, input) == 1);
+      assert(fwrite(&ts, sizeof ts, 1, input) == 1);
+      assert(fwrite(pixels, length, 1, input) == 1);
+    }
+    free(pixels);
+    rewind(input);
+    state.control = dup(fileno(input)) + 1;
+    state.pumping = true;
+    pump(CFRetain(stream), dup(fileno(input)), state.session, CFSTR("PortTypeFront"));
+    fclose(input);
+    pthread_mutex_lock(&state.lock);
+    while (state.pumping)
+      pthread_cond_wait(&state.done, &state.lock);
+    pthread_mutex_unlock(&state.lock);
+    assert(previews == 1 && enlarged == 0);
+    assert(state.shapeWidth == 1920 && state.shapeHeight == 1080);
+    stream_dispose(stream);
+  }
+}
+
 static void init_stream(void) {
   assert(!state.lockInit && !state.properties);
   pthread_mutex_init(&state.lock, NULL);
@@ -148,6 +207,7 @@ static void test_zero_timestamps(void) {
 int main(void) {
   @autoreleasepool {
     test_dynamic_outputs();
+    test_larger_output_restarts();
     test_zero_timestamps();
     test_zero_timestamps();  // A fresh stream starts its own source-frame clock.
     puts("camera timestamps: existing NV12 outputs, zero and nonzero source times, reopen: OK");

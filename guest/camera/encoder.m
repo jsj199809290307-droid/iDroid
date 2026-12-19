@@ -42,6 +42,8 @@ struct Encoder {
   char ycbcrMatrix[64];
   void *session;
   CMVideoFormatDescriptionRef format;
+  uint8_t configuredHeader[16 * 4]; /* the admitted or current MediaCodec configuration */
+  bool propertiesChecked;
   uint8_t *pixels;
   dispatch_queue_t queue;
   dispatch_semaphore_t slots;
@@ -113,6 +115,7 @@ static void copyString(CFTypeRef value, char *out, size_t capacity) {
 static int setProperty(CFTypeRef object, CFStringRef key, CFTypeRef value) {
   struct Encoder *e = CMBaseObjectGetDerivedStorage(object);
   if (!e || !key || !value) return 0;
+  e->propertiesChecked = false;
   double number = 0;
   if (CFEqual(key, CFSTR("ExpectedFrameRate")) && numberValue(value, &number))
     e->expectedFps = number;
@@ -241,21 +244,6 @@ static int openEncoder(void) {
   return fd;
 }
 
-// VideoToolbox sets ExpectedFrameRate and the other compression properties after start
-// returns, before the first EncodeFrame. start therefore probes that a hardware codec exists,
-// and the full configuration is exchanged on the first frame.
-static bool probeEncoder(struct Encoder *e) {
-  enum { kProbeFlag = 2 };
-  int fd = openEncoder();
-  if (fd < 0) return false;
-  uint8_t header[16 * 4];
-  buildHeader(e, header, kProbeFlag);
-  uint8_t status = 0;
-  bool ok = transfer(fd, header, sizeof header, true) && transfer(fd, &status, sizeof status, false);
-  close(fd);
-  return ok && status == 1;
-}
-
 static bool configure(struct Encoder *e) {
   int fd = openEncoder();
   if (fd < 0) return false;
@@ -271,20 +259,24 @@ static bool configure(struct Encoder *e) {
   const uint8_t *params[] = {config.bytes, (const uint8_t *)config.bytes + sizes[0]};
   if (CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL, 2, params, sizes, 4, &e->format) != 0) goto fail;
   e->socket = fd;
+  buildHeader(e, e->configuredHeader, 0);
   return true;
 fail:
   close(fd);
   return false;
 }
 
+// start performs a real admission test with the properties known so far: Android must
+// configure and start a codec, encode a black frame without lookahead, and return SPS/PPS.
+// VideoToolbox can therefore still select its software encoder when no hardware codec works.
+// It sets the final compression properties after start returns; encode reconfigures for those.
 static int start(CFTypeRef object, void *session, CMVideoDimensions size) {
   struct Encoder *e = CMBaseObjectGetDerivedStorage(object);
   e->width = size.width;
   e->height = size.height;
   e->session = session;
-  // Decline before accepting any source frames so VT can try its software encoder.
   atomic_fetch_add_explicit(&configuring, 1, memory_order_relaxed);
-  bool ready = probeEncoder(e);
+  bool ready = configure(e);
   atomic_fetch_sub_explicit(&configuring, 1, memory_order_relaxed);
   if (!ready) return kVTVideoEncoderNotAvailableNowErr;
   e->pixels = malloc(1 + (size_t)e->width * e->height * 3 / 2);
@@ -425,14 +417,68 @@ static OSStatus receiveSample(struct Encoder *e, CMTime pts, CMTime duration,
   return 0;
 }
 
+static void defaultCompressionProperties(struct Encoder *e) {
+  e->expectedFps = 0;
+  e->averageBitRate = 0;
+  e->keyFrameFrames = 0;
+  e->keyFrameSeconds = 0;
+  e->allowFrameReordering = false;
+  e->profileLevel[0] = 0;
+  e->entropyMode[0] = 0;
+  e->colorPrimaries[0] = 0;
+  e->transferFunction[0] = 0;
+  e->ycbcrMatrix[0] = 0;
+}
+
+static void adoptConfiguration(struct Encoder *e, struct Encoder *candidate) {
+  e->socket = candidate->socket;
+  e->format = candidate->format;
+  memcpy(e->configuredHeader, candidate->configuredHeader, sizeof e->configuredHeader);
+}
+
+// VideoToolbox publishes the final compression properties only after start admitted the
+// default configuration. Reconfigure before the first source frame when they differ. Only one
+// Android codec is open at a time; if the final configuration fails, reopen the configuration
+// that already passed the black-frame admission test rather than failing the recording.
+static bool configureFinalProperties(struct Encoder *e) {
+  uint8_t wanted[16 * 4];
+  buildHeader(e, wanted, 0);
+  if (!memcmp(wanted, e->configuredHeader, sizeof wanted)) return true;
+
+  shutdown(e->socket, SHUT_RDWR);
+  close(e->socket);
+  e->socket = -1;
+  CFRelease(e->format);
+  e->format = NULL;
+
+  struct Encoder candidate = *e;
+  candidate.socket = -1;
+  candidate.format = NULL;
+  if (configure(&candidate)) {
+    adoptConfiguration(e, &candidate);
+    return true;
+  }
+
+  fprintf(stderr, "camera encoder: final properties rejected; restoring admitted defaults\n");
+  candidate = *e;
+  candidate.socket = -1;
+  candidate.format = NULL;
+  defaultCompressionProperties(&candidate);
+  if (!configure(&candidate)) return false;
+  adoptConfiguration(e, &candidate);
+  defaultCompressionProperties(e);
+  return true;
+}
+
 static int encode(CFTypeRef object, void *source, CVPixelBufferRef pixel, CMTime pts, CMTime duration,
                   CFDictionaryRef options, VTEncodeInfoFlags *flags) {
   struct Encoder *e = CMBaseObjectGetDerivedStorage(object);
-  if (!e->format) {
+  if (!e->propertiesChecked) {
     atomic_fetch_add_explicit(&configuring, 1, memory_order_relaxed);
-    bool ready = configure(e);
+    bool ready = e->format && configureFinalProperties(e);
     atomic_fetch_sub_explicit(&configuring, 1, memory_order_relaxed);
     if (!ready) return kVTVideoEncoderMalfunctionErr;
+    e->propertiesChecked = true;
   }
   bool sync = [((NSDictionary *)options)[(id)kVTEncodeFrameOptionKey_ForceKeyFrame] boolValue];
   // Don't stall upstream processing on a codec round trip. Bound the number

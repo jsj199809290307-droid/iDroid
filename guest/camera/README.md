@@ -18,15 +18,21 @@ stall of the guest's pump costs no frame at 60 fps.
 
 ## 60 fps streams
 
-The profile has 720p60 and 1080p60 device formats, and the firmware's High60
-presets map to them. The stream tells the app what it asked for on the
-camera socket: 0x02 with a little-endian 32-bit frame rate (at start and
-whenever MinimumFrameRate or MaximumFrameRate is set), 0x04 with the width
-and height of its video consumer's buffer pool (the viewfinder's where there
-is none), and 0x03 with the counts of frames read, given to the capture graph
-and left without a pixel buffer. CameraLink asks Camera2 for `[fps, fps]` as
-a session parameter and streams frames in the announced shape where the
-camera lists it for YUV, up to 1080p. The telephoto stream takes
+The profile has 720p60 and 1080p60 device formats only where the lens inventory
+proves both a Camera2 AE range ending at 60 fps and a YUV output whose frame
+duration allows it (`video60Width`/`video60Height`). Otherwise the firmware's
+High60 presets are omitted rather than silently recording at 30 fps. The stream
+tells the app what it asked for on the camera socket: 0x02 with a little-endian
+32-bit frame rate (at start and whenever MinimumFrameRate or MaximumFrameRate
+is set), 0x04 with the width and height of its video consumer's buffer pool
+(the viewfinder's where there is none), and 0x03 with the counts of frames
+read, given to the capture graph and left without a pixel buffer. CameraLink
+chooses a supported AE range ending at the requested rate, preferring a fixed
+range, and rebuilds at 30 fps if Camera2 rejects a high-rate session. It streams
+frames in the announced shape where the camera lists it for YUV, up to
+3840x2160. A larger video consumer joining a running preview makes the provider
+discard the old-size frame and reconnect with a new shape handshake; smaller
+data outputs continue to share the current source. The telephoto stream takes
 camera socket mode 9.
 
 Above 30 fps CameraLink asks for the frames unsharpened (`EDGE_MODE` off):
@@ -54,28 +60,31 @@ the two Android streams and reopen the first available lens.
 
 For H.264 camera recordings the ISP registers a local VideoToolbox encoder.
 It opens camera socket mode 8 through `/dev/idroid-camera-encoder`. At start
-the guest sends a 64-byte big-endian probe handshake and expects one status
-byte (1 if a hardware codec can take the format): if setup fails,
-VideoToolbox can select the original software encoder. The full handshake is
-sent on the first frame, after VideoToolbox has set the compression properties
-on the encoder's CMBaseObject (`ExpectedFrameRate`, `AverageBitRate`,
-`ProfileLevel`, `ColorPrimaries`, `YCbCrMatrix` and so on; VideoToolbox sets
-them after start returns): magic `IENC` (`0x49454e43`), version 1, width,
-height, frame rate, average bitrate, keyframe seconds, codec (1 = H.264), AVC
-profile, level (0 = encoder's choice), entropy mode, color primaries, transfer
-function, YCbCr matrix, color range (0 = limited, 1 = full) and flags (bit 0 =
-allow frame reordering, bit 1 = probe). Android replies to the full handshake
-with the SPS and PPS sizes and bytes. Thus a 60 fps session configures a 60 fps,
-23.328 Mbit/s encoder instead of a fixed 30 fps one. Color standards are coded
+the guest sends the full 64-byte big-endian handshake. Android must configure
+and start a codec, encode a black test frame without lookahead, and return its
+SPS and PPS before the guest accepts the hardware session; if this admission
+fails, VideoToolbox can select the original software encoder. VideoToolbox sets
+the final compression properties (`ExpectedFrameRate`, `AverageBitRate`,
+`ProfileLevel`, `ColorPrimaries`, `YCbCrMatrix` and so on) after start returns.
+Before the first source frame the guest reconfigures the codec if those
+properties changed; if the final configuration is rejected, it reopens the
+already admitted default configuration instead of failing the recording. The
+handshake is magic `IENC` (`0x49454e43`), version 1, width, height, frame rate,
+average bitrate, keyframe seconds, codec (1 = H.264), AVC profile, level (0 =
+encoder's choice), entropy mode, color primaries, transfer function, YCbCr
+matrix, color range (0 = limited, 1 = full) and flags (bit 0 = allow frame
+reordering, bit 1 = the legacy capability probe). Android replies to the full
+handshake with the SPS and PPS sizes and bytes. Thus a 60 fps session configures
+a 60 fps, 23.328 Mbit/s encoder instead of a fixed 30 fps one. Color standards
+are coded
 1 BT.709, 2 BT.601-625, 3 BT.601-525 (ITU-R BT.601-4), 4 BT.2020, 5 P3/SMPTE
 240M; transfer 1 SDR video, 2 sRGB, 3 linear, 4 PQ, 5 HLG; profiles 1 Baseline,
 2 Main, 3 High, 4 Constrained Baseline, 5 Constrained High; entropy 1 CAVLC,
 2 CABAC. Android selects a hardware AVC encoder on API 29 or later by its
 advertised format, dimensions, frame rate, NV12 support and, when requested,
-profile. A black test frame must produce output without lookahead. Its SPS and
-PPS configure the guest format, and the first real frame requests a new
-keyframe. An error after recording starts is reported to the session so the
-movie does not mix two encoders' parameter sets.
+profile. Its SPS and PPS configure the guest format, and the first real frame
+requests a new keyframe. An error after recording starts is reported to the
+session so the movie does not mix two encoders' parameter sets.
 
 The encoder accepts up to six outstanding frames so the first replies can
 arrive while the capture graph drains. During hardware setup and the next

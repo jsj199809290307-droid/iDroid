@@ -111,6 +111,7 @@ final class CameraLink implements Closeable {
         @Override public void onCameraAccessPrioritiesChanged() { recover(); }
     };
     private CameraDevice camera;
+    private CameraCharacteristics sourceInfo;
     private ImageReader reader;
     private ImageReader stillReader;
     private CameraCaptureSession session;
@@ -218,7 +219,8 @@ final class CameraLink implements Closeable {
                 } catch (EOFException e) {
                     break;
                 }
-                // The shape is announced once, with the frame rate; later ones are not acted on.
+                // The shape is announced once per connection. A larger recording output makes
+                // the provider reconnect with a new shape rather than upscale the old stream.
                 if (control.kind == Control.STILL) handler.post(() -> captureStill(active));
                 else if (control.kind == Control.RATE) {
                     final int fps = control.fps;
@@ -317,7 +319,18 @@ final class CameraLink implements Closeable {
             configureSession(client);
         } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.w("iDroidCamera", "Cannot change frame rate", e);
-            lose();
+            if (fps > 30 && current == client && activeClient == client && !closed) {
+                // A range can be advertised yet rejected for the current stream combination.
+                // Keep the camera usable at 30 fps rather than dropping the guest's stream.
+                client.fps = 30;
+                try { configureSession(client); }
+                catch (CameraAccessException | IllegalStateException | IllegalArgumentException fallback) {
+                    Log.w("iDroidCamera", "Cannot restore 30 fps", fallback);
+                    lose();
+                }
+            } else {
+                lose();
+            }
         }
     }
 
@@ -396,6 +409,7 @@ final class CameraLink implements Closeable {
                             }
                             Log.i("iDroidCamera", "opened camera " + device.getId() + " current=" + (current == client));
                             camera = device;
+                            sourceInfo = source.info;
                             cameraRotation = rotation;
                             zoomRatio = source.zoom;
                             copyRotation = softwareRotation;
@@ -485,22 +499,54 @@ final class CameraLink implements Closeable {
     // size remains the conservative fallback for a camera with none of the standard sizes.
     private static Size videoSize(Context context, CameraCharacteristics info, Size[] sizes) {
         Size[] standard = {new Size(3840, 2160), new Size(1920, 1080), new Size(1280, 720)};
+        boolean constrained = constrainedMemory(context);
         for (Size size : standard) {
-            if (constrainedMemory(context) && size.equals(standard[0])) continue;
-            if (recordingSizeAt30(info, sizes, size)) return size;
+            if (constrained && size.equals(standard[0])) continue;
+            if (recordingSizeAt(info, sizes, size, 34000000L)) return size;
         }
         return previewSize(context, sizes);
     }
 
-    private static boolean recordingSizeAt30(CameraCharacteristics info, Size[] sizes, Size wanted) {
+    // The largest standard YUV size this lens can actually stream at 60 fps. Both conditions
+    // matter: the output's frame duration, and an AE range whose upper end is 60 fps. Prefer
+    // a fixed [60,60] range at run time, but a variable range ending at 60 is usable too.
+    private static Size video60Size(CameraCharacteristics info, Size[] sizes) {
+        if (supportedFpsRange(info, 60) == null) return null;
+        for (Size size : new Size[]{new Size(1920, 1080), new Size(1280, 720)})
+            if (recordingSizeAt(info, sizes, size, 17000000L)) return size;
+        return null;
+    }
+
+    private static Range<Integer> supportedFpsRange(CameraCharacteristics info, int fps) {
+        Range<Integer>[] ranges = info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        if (ranges == null) return null;
+        Range<Integer> best = null;
+        for (Range<Integer> range : ranges) {
+            if (range == null || range.getUpper() != fps || range.getLower() > fps) continue;
+            if (range.getLower() == fps) return range;
+            if (best == null || range.getLower() > best.getLower()) best = range;
+        }
+        return best;
+    }
+
+    private static boolean recordingSizeAt(CameraCharacteristics info, Size[] sizes, Size wanted,
+                                           long maxFrameDurationNs) {
         StreamConfigurationMap map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         if (map == null || sizes == null) return false;
         for (Size size : sizes) {
             if (!size.equals(wanted)) continue;
             long min = map.getOutputMinFrameDuration(ImageFormat.YUV_420_888, size);
-            if (min > 0 && min <= 34000000L) return true;
+            if (min > 0 && min <= maxFrameDurationNs) return true;
         }
         return false;
+    }
+
+    private static void putStreamSizes(Context context, JSONObject lens, CameraCharacteristics info,
+                                       Size[] sizes) throws JSONException {
+        Size video = videoSize(context, info, sizes);
+        if (video != null) lens.put("videoWidth", video.getWidth()).put("videoHeight", video.getHeight());
+        Size sixty = video60Size(info, sizes);
+        if (sixty != null) lens.put("video60Width", sixty.getWidth()).put("video60Height", sixty.getHeight());
     }
 
     private static boolean constrainedMemory(Context context) {
@@ -782,7 +828,6 @@ final class CameraLink implements Closeable {
         if (!noUltraWide && cameras.wide != null) {
             CameraCharacteristics info = cameras.wide.info;
             Size still = cameras.wide.still;
-            Size video = videoSize(context, info, cameras.wide.sizes);
             float[] focal = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
             Float zoom = cameras.wide.zoom;
             // The logical camera's stream at its widest zoom: its size, and a focal length
@@ -791,7 +836,7 @@ final class CameraLink implements Closeable {
             // rather than taken from the wide lens.
             JSONObject wide = new JSONObject();
             wide.put("width", still.getWidth()).put("height", still.getHeight());
-            if (video != null) wide.put("videoWidth", video.getWidth()).put("videoHeight", video.getHeight());
+            putStreamSizes(context, wide, info, cameras.wide.sizes);
             if (focal != null && focal.length > 0) wide.put("FocalLength", focal[0] * zoom);
             wide.put("DisplayZoom", zoom);
             CameraCharacteristics ultra = widestPhysical(manager, info);
@@ -822,8 +867,7 @@ final class CameraLink implements Closeable {
         Size still = source.still;
         JSONObject lens = new JSONObject();
         lens.put("width", still.getWidth()).put("height", still.getHeight());
-        Size video = videoSize(context, info, source.sizes);
-        if (video != null) lens.put("videoWidth", video.getWidth()).put("videoHeight", video.getHeight());
+        putStreamSizes(context, lens, info, source.sizes);
         float[] focal = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
         float[] apertures = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
         SizeF physical = info.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
@@ -1005,8 +1049,7 @@ final class CameraLink implements Closeable {
         if (still == null) return null;
         JSONObject lens = new JSONObject();
         lens.put("width", still.getWidth()).put("height", still.getHeight());
-        Size video = videoSize(context, info, sizes);
-        if (video != null) lens.put("videoWidth", video.getWidth()).put("videoHeight", video.getHeight());
+        putStreamSizes(context, lens, info, sizes);
         float[] focal = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
         float[] apertures = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
         SizeF physical = info.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
@@ -1065,7 +1108,10 @@ final class CameraLink implements Closeable {
             builder.set(CaptureRequest.SCALER_ROTATE_AND_CROP, cameraRotation);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && zoomRatio != null)
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio);
-        if (fps > 30) builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(fps, fps));
+        if (fps > 30) {
+            Range<Integer> range = supportedFpsRange(sourceInfo, fps);
+            if (range != null) builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range);
+        }
         // Above 30 fps the HAL sharpens a single frame's noise into bright rims (at 30 fps it
         // sharpens a picture denoised over several frames): ask for the frame unsharpened and
         // let the guest add a mild sharpening. A still keeps the camera's own.
@@ -1102,6 +1148,15 @@ final class CameraLink implements Closeable {
         targets.add(reader.getSurface());
         if (stillReader != null) targets.add(stillReader.getSurface());
         final int fps = client.fps;
+        final Range<Integer> rateRange = fps > 30 ? supportedFpsRange(sourceInfo, fps) : null;
+        if (fps > 30 && rateRange == null) {
+            // The guest or an old profile can still ask for a rate this camera cannot do.
+            // Rebuild at the working default instead of losing the stream.
+            Log.w("iDroidCamera", "camera has no AE range ending at " + fps + " fps; using 30");
+            client.fps = 30;
+            configureSession(client);
+            return;
+        }
         CaptureRequest preview = request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface(), fps);
         final int opened = generation;
         CameraCaptureSession.StateCallback callback = new CameraCaptureSession.StateCallback() {
@@ -1159,6 +1214,13 @@ final class CameraLink implements Closeable {
             }
             @Override public void onConfigureFailed(CameraCaptureSession failed) {
                 if (opened != generation || current != client || closed || paused) return;
+                if (fps > 30 && client.fps == fps) {
+                    Log.w("iDroidCamera", "Camera2 rejected " + fps + " fps; retrying at 30");
+                    client.fps = 30;
+                    try { configureSession(client); }
+                    catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) { lose(); }
+                    return;
+                }
                 try { retryPreviewOnly(client); }
                 catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) { disconnect(client.socket); }
             }
@@ -1171,7 +1233,7 @@ final class CameraLink implements Closeable {
             SessionConfiguration configuration = new SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR, outputs, command -> handler.post(command), callback);
             CaptureRequest.Builder parameters = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-            parameters.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(fps, fps));
+            parameters.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, rateRange);
             configuration.setSessionParameters(parameters.build());
             camera.createCaptureSession(configuration);
         } else {
@@ -1341,6 +1403,7 @@ final class CameraLink implements Closeable {
         TorchLink.cameraClosed(torch);
         if (session != null) { session.close(); session = null; }
         if (camera != null) { camera.close(); camera = null; }
+        sourceInfo = null;
         if (reader != null) { reader.close(); reader = null; }
         if (stillReader != null) { stillReader.close(); stillReader = null; }
     }

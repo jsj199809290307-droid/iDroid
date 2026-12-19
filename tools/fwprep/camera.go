@@ -16,6 +16,8 @@ import (
 type cameraLens struct {
 	Width, Height                       int
 	VideoWidth, VideoHeight             int // the continuous stream's size, where the inventory says it
+	Video60Width                        int `json:"video60Width"` // the largest standard size Camera2 can stream at 60 fps
+	Video60Height                       int `json:"video60Height"`
 	PixelSize, FocalLength, LensFNumber *float64
 	HasAutoFocus                        *bool
 }
@@ -300,6 +302,8 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens, keepMic
 		// resolutions: 720p30, 1080p30, 720p60, 1080p60 and UHD30. UHD30 is offered
 		// only where CameraLink found a real 3840x2160 Camera2 YUV stream at 30 fps;
 		// the generic presets stay at 1080p (the firmware's High aliases 1920x1080).
+		// A 60 fps format likewise needs Camera2's AE ranges and that YUV size's frame
+		// duration. An inventory without its video60 dimensions offers no 60 fps.
 		still := newFormat(lens.Width, lens.Height, 30)
 		if iris != nil {
 			if value, ok := iris["IrisSupported"]; ok {
@@ -312,15 +316,19 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens, keepMic
 		highestSixty := ""
 		if vw >= 1280 && vh >= 720 {
 			highestVideo = "720p30"
-			highestSixty = "720p60"
 			formats["720p30"] = newFormat(1280, 720, 30)
-			formats["720p60"] = newFormat(1280, 720, 60)
+			if lens.Video60Width >= 1280 && lens.Video60Height >= 720 {
+				highestSixty = "720p60"
+				formats["720p60"] = newFormat(1280, 720, 60)
+			}
 		}
 		if vw >= 1920 && vh >= 1080 {
 			highestVideo = "1080p30"
-			highestSixty = "1080p60"
 			formats["1080p30"] = newFormat(1920, 1080, 30)
-			formats["1080p60"] = newFormat(1920, 1080, 60)
+			if lens.Video60Width >= 1920 && lens.Video60Height >= 1080 {
+				highestSixty = "1080p60"
+				formats["1080p60"] = newFormat(1920, 1080, 60)
+			}
 		}
 		hasUHD := vw >= 3840 && vh >= 2160
 		if hasUHD {
@@ -353,6 +361,11 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens, keepMic
 			if p == "Common" {
 				continue
 			}
+			if strings.HasSuffix(p, "High60") && highestSixty == "" {
+				// Do not show a 60 fps choice that would silently record at 30 fps.
+				delete(presets, p)
+				continue
+			}
 			if strings.Contains(p, "3840x2160") && !hasUHD {
 				delete(presets, p)
 				continue
@@ -375,9 +388,13 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens, keepMic
 			}
 			presets[p] = preset
 		}
+		maxFrameRate := 30
+		if highestSixty != "" {
+			maxFrameRate = 60
+		}
 		device["stillImageNoiseReductionAndFusionScheme"] = 0
 		device["MultiStream"] = map[string]any{"AVCaptureSessionPresets": presets, "AVCaptureDeviceFormats": formats,
-			"FigCaptureStreamFormats": map[string]any{format: map[string]any{"SensorWidth": lens.Width, "SensorHeight": lens.Height, "MaxFrameRate": 60, "SensorID": cameraSensorIDs[name]}}}
+			"FigCaptureStreamFormats": map[string]any{format: map[string]any{"SensorWidth": lens.Width, "SensorHeight": lens.Height, "MaxFrameRate": maxFrameRate, "SensorID": cameraSensorIDs[name]}}}
 		// D27's ultra wide tuning has no focus actuator or gravity factor: the capture
 		// stack reads those for a stream that has autofocus, so this lens keeps the
 		// profile's fixed-focus behavior even if Camera2 reports autofocus.

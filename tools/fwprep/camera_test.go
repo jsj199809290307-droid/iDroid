@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -657,6 +658,13 @@ func TestCameraVideoFormatsFromContinuousSize(t *testing.T) {
 	}
 
 	// The 60 fps presets take the 60 fps formats of the same size; the 30 fps ones keep theirs.
+	var decoded cameraLens
+	if err := json.Unmarshal([]byte(`{"video60Width":1920,"video60Height":1080}`), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Video60Width != 1920 || decoded.Video60Height != 1080 {
+		t.Fatalf("the inventory's 60 fps dimensions did not decode: %+v", decoded)
+	}
 	sixtyPresets := func(lens cameraLens) map[string]any {
 		b, err := plist.Marshal(map[string]any{"AVCaptureDevices": []any{map[string]any{
 			"uniqueName": "Back Camera",
@@ -677,11 +685,28 @@ func TestCameraVideoFormatsFromContinuousSize(t *testing.T) {
 		}
 		return got.AVCaptureDevices[0]["MultiStream"].(map[string]any)["AVCaptureSessionPresets"].(map[string]any)
 	}
-	sixty := sixtyPresets(cameraLens{Width: 1920, Height: 1080, VideoWidth: 1920, VideoHeight: 1080})
+	sixty := sixtyPresets(cameraLens{Width: 1920, Height: 1080, VideoWidth: 1920, VideoHeight: 1080,
+		Video60Width: 1920, Video60Height: 1080})
 	if p, _ := sixty["High60"].(map[string]any); p == nil || p["DeviceFormat"] != "1080p60" {
 		t.Errorf("High60 preset = %#v, want 1080p60", sixty["High60"])
 	}
 	if p, _ := sixty["High"].(map[string]any); p == nil || p["DeviceFormat"] != "1080p30" {
 		t.Errorf("High preset = %#v, want 1080p30", sixty["High"])
+	}
+	thirtyOnly := sixtyPresets(cameraLens{Width: 1920, Height: 1080, VideoWidth: 1920, VideoHeight: 1080})
+	if _, ok := thirtyOnly["High60"]; ok {
+		t.Errorf("a 30 fps-only inventory kept High60: %#v", thirtyOnly["High60"])
+	}
+	thirtyFormats := formatsFor(cameraLens{Width: 1920, Height: 1080, VideoWidth: 1920, VideoHeight: 1080})
+	if _, ok := thirtyFormats["1080p60"]; ok {
+		t.Error("a 30 fps-only inventory advertises 1080p60")
+	}
+	sixty720 := formatsFor(cameraLens{Width: 1920, Height: 1080, VideoWidth: 1920, VideoHeight: 1080,
+		Video60Width: 1280, Video60Height: 720})
+	if _, ok := sixty720["720p60"]; !ok {
+		t.Error("a proven 720p60 stream has no 720p60 format")
+	}
+	if _, ok := sixty720["1080p60"]; ok {
+		t.Error("720p60-only capability advertises 1080p60")
 	}
 }

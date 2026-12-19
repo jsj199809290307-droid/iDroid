@@ -58,6 +58,8 @@ struct StreamState {
   bool hasStillOutput;
   bool outputsChanged;
   int width, height;
+  int maxFrameRate; /* fwprep's FigCaptureStreamFormats: 60 only where Camera2 proved it */
+  uint32_t shapeWidth, shapeHeight; /* the continuous shape announced on this connection */
   bool front;
   bool hasAutoFocus;
   /* The kernel device the stream opens (its byte to the app: 5 back, 6 ultra wide, 7 front,
@@ -387,7 +389,7 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
   (void)a;
   *out = NULL;
   struct StreamState *state = CMBaseObjectGetDerivedStorage(o);
-  enum { minFrameRate = 15, maxFrameRate = 60 };
+  enum { minFrameRate = 15 };
   // cameraInfoByPortType expects a 3x4 float matrix in an NSData object. With no
   // physical cross-lens calibration, identity describes the unshifted camera view.
   static const float identityCameraView[] = {
@@ -409,7 +411,7 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
     @"VideoOutputHandlers" : [NSDictionary dictionary],
     @"VideoOutputsEnabled" : [NSDictionary dictionary],
     @"MinimumFrameRate" : @(minFrameRate),
-    @"MaximumFrameRate" : @(maxFrameRate),
+    @"MaximumFrameRate" : @(state->maxFrameRate),
 
     @"SupportedColorSpaces" : @[ @0 ],
     @"FormatIndex" : @0,
@@ -499,7 +501,7 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
         @"SensorHeight" : @(state->height),
         @"SensorID" : @(state->sensorID),
         @"FormatDescription" : (id)fmt,
-        @"VideoMaxFrameRate" : @(maxFrameRate),
+        @"VideoMaxFrameRate" : @(state->maxFrameRate),
         @"VideoMinFrameRate" : @(minFrameRate),
         // Without this, AVCaptureDeviceFormat.maxExposureDuration is zero.
         // Round up to whole microseconds; Fig caps it at exactly 1/minFrameRate.
@@ -645,6 +647,8 @@ static bool read_all(int fd, void *out, size_t length) {
 
 struct FrameSize { uint32_t width, height; };
 
+static int start_stream(CFTypeRef stream);
+
 static bool supported_size(struct FrameSize size) {
   return size.width >= 2 && size.height >= 2 && !((size.width | size.height) & 1) &&
          (uint64_t)size.width * size.height <= 4096 * 3072;
@@ -693,6 +697,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
   int count = 0;
   uint32_t frames = 0, noBuffer = 0;  // read, and left without a pixel buffer: for the app's counts
   bool active;
+  bool reshape = false;
   pthread_mutex_lock(&state->lock);
   state->pumpThread = pthread_self();
   state->hasPumpThread = true;
@@ -731,16 +736,41 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
       }
       @autoreleasepool {
         NSArray *previous = nil;
+        bool discard = false;
         pthread_mutex_lock(&state->lock);
         active = (state->session == session && state->control != 0);
         if (active && (!outputs || state->outputsChanged)) {
+          bool hadOutputs = outputs != nil;
           previous = outputs;
           outputs = [stream_outputs(state->properties, &state->hasStillOutput, false) retain];
           state->outputsChanged = false;
+          uint32_t width = 0, height = 0;
+          output_shape(outputs, &width, &height);
+          if (!hadOutputs && !state->shapeWidth) {
+            // CameraOutputsTest starts the pump directly; production announces this at start.
+            state->shapeWidth = width;
+            state->shapeHeight = height;
+          } else if (hadOutputs && width && height &&
+                     (uint64_t)width * height >
+                         (uint64_t)state->shapeWidth * state->shapeHeight) {
+            // A larger recording consumer cannot be fed by scaling this connection's frames.
+            // Fig sets the three output dictionaries separately. Until the startup set is
+            // complete, discard rather than upscale; reopen only once start_stream can take
+            // that same complete set. Smaller data outputs share the current source.
+            bool startingStill = false;
+            NSArray *complete = stream_outputs(state->properties, &startingStill, true);
+            if (complete.count) {
+              reshape = true;
+            } else {
+              discard = true;
+              state->outputsChanged = true;  // retry as the remaining properties arrive
+            }
+          }
         }
         pthread_mutex_unlock(&state->lock);
         [previous release];
-        if (!active) break;
+        if (!active || reshape) break;
+        if (discard) continue;
         int64_t ts;
         memcpy(&ts, buf, sizeof(ts));
         if (!first) {
@@ -807,6 +837,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
   free(sharpened);
   close(fd);
   int staleControl = -1;
+  bool restart = false;
   pthread_mutex_lock(&state->lock);
   if (state->session == session) {
     if (state->control) {
@@ -814,6 +845,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
       state->control = 0;
     }
     state->hasStillOutput = false;
+    restart = reshape;
   }
   state->hasPumpThread = false;
   state->pumping = false;
@@ -824,6 +856,13 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
     close(staleControl);
   }
   fprintf(stderr, "camera-provider stopped after %d frames\n", count);
+  if (restart) {
+    // The old connection is gone and this pump is no longer marked as running. A fresh
+    // connection announces the larger shape before Android opens its new Camera2 session,
+    // so no old-size frame can be delivered into the larger output pool.
+    int err = start_stream(stream);
+    if (err) fprintf(stderr, "camera-provider output resize restart failed: %d\n", err);
+  }
   CFRelease(stream);
 }
 static int start_stream(CFTypeRef stream) {
@@ -890,6 +929,8 @@ static int start_stream(CFTypeRef stream) {
   state->control = control + 1;
   state->pumping = true;
   state->hasPumpThread = false;
+  state->shapeWidth = width;
+  state->shapeHeight = height;
   stream_send_fps_locked(state);
   stream_send_shape_locked(state, width, height);
   CFRetain(stream);
@@ -998,6 +1039,8 @@ int ISPCaptureDeviceCreate(CFAllocatorRef alloc, CFTypeRef deviceID,
     state->lockInit = true;
     state->width = [format[@"SensorWidth"] intValue];
     state->height = [format[@"SensorHeight"] intValue];
+    state->maxFrameRate = [format[@"MaxFrameRate"] intValue];
+    if (state->maxFrameRate != 60) state->maxFrameRate = 30;
     state->sensorID = [format[@"SensorID"] intValue];
     state->front = front;
     state->hasAutoFocus = [device[@"hasAutoFocus"] boolValue];
