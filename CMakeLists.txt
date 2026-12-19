@@ -17,6 +17,8 @@ set_source_files_properties(kernel/avc.cpp PROPERTIES COMPILE_OPTIONS "-ffixed-x
 add_executable(ikernel
   kernel/main.cpp
   kernel/avc.cpp
+  kernel/applejpeg.cpp
+  kernel/jpeg.cpp
   kernel/log.cpp
   kernel/darwin.cpp
   kernel/diskimage.cpp

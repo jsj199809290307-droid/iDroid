@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <arpa/inet.h>
@@ -6,7 +7,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdatomic.h>
+#include <string.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include "base.h"
@@ -26,6 +29,17 @@ bool cameraEncoderStarting(void) {
 struct Encoder {
   int socket;
   int width, height;
+  // Compression properties VideoToolbox sets on the encoder object before the first frame.
+  double expectedFps;
+  double averageBitRate;
+  double keyFrameFrames;
+  double keyFrameSeconds;
+  bool allowFrameReordering;
+  char profileLevel[64];
+  char entropyMode[32];
+  char colorPrimaries[64];
+  char transferFunction[64];
+  char ycbcrMatrix[64];
   void *session;
   CMVideoFormatDescriptionRef format;
   uint8_t *pixels;
@@ -73,24 +87,194 @@ static void finalize(CFTypeRef object) {
   free(e->pixels);
 }
 
-static bool configure(struct Encoder *e) {
+static bool numberValue(CFTypeRef value, double *out) {
+  if (!value) return false;
+  CFTypeID type = CFGetTypeID(value);
+  if (type == CFNumberGetTypeID())
+    return CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, out);
+  if (type == CFBooleanGetTypeID()) {
+    *out = CFBooleanGetValue((CFBooleanRef)value) ? 1.0 : 0.0;
+    return true;
+  }
+  return false;
+}
+
+static void copyString(CFTypeRef value, char *out, size_t capacity) {
+  if (!capacity) return;
+  out[0] = 0;
+  if (!value || CFGetTypeID(value) != CFStringGetTypeID()) return;
+  if (!CFStringGetCString((CFStringRef)value, out, (CFIndex)capacity, kCFStringEncodingUTF8))
+    out[0] = 0;
+}
+
+// VideoToolbox sets the compression properties on the encoder object (through CMBaseObject)
+// before the first encoded frame. Keep what describes the encoding here; mode 8's handshake
+// carries it to Android so MediaCodec does not assume 30 fps, a fixed bitrate, or BT.601.
+static int setProperty(CFTypeRef object, CFStringRef key, CFTypeRef value) {
+  struct Encoder *e = CMBaseObjectGetDerivedStorage(object);
+  if (!e || !key || !value) return 0;
+  double number = 0;
+  if (CFEqual(key, CFSTR("ExpectedFrameRate")) && numberValue(value, &number))
+    e->expectedFps = number;
+  else if (CFEqual(key, CFSTR("AverageBitRate")) && numberValue(value, &number))
+    e->averageBitRate = number;
+  else if (CFEqual(key, CFSTR("MaxKeyFrameInterval")) && numberValue(value, &number))
+    e->keyFrameFrames = number;
+  else if (CFEqual(key, CFSTR("MaxKeyFrameIntervalDuration")) && numberValue(value, &number))
+    e->keyFrameSeconds = number;
+  else if (CFEqual(key, CFSTR("AllowFrameReordering")) && numberValue(value, &number))
+    e->allowFrameReordering = number != 0;
+  else if (CFEqual(key, CFSTR("ProfileLevel")))
+    copyString(value, e->profileLevel, sizeof e->profileLevel);
+  else if (CFEqual(key, CFSTR("H264EntropyMode")))
+    copyString(value, e->entropyMode, sizeof e->entropyMode);
+  else if (CFEqual(key, CFSTR("ColorPrimaries")))
+    copyString(value, e->colorPrimaries, sizeof e->colorPrimaries);
+  else if (CFEqual(key, CFSTR("TransferFunction")))
+    copyString(value, e->transferFunction, sizeof e->transferFunction);
+  else if (CFEqual(key, CFSTR("YCbCrMatrix")))
+    copyString(value, e->ycbcrMatrix, sizeof e->ycbcrMatrix);
+  return 0;
+}
+
+// Mode 8 handshake enums shared with app VideoEncoderLink.
+static uint32_t profileCode(const char *name) {
+  if (!name || !*name) return 0;
+  if (strstr(name, "ConstrainedBaseline")) return 4;
+  if (strstr(name, "ConstrainedHigh")) return 5;
+  if (strstr(name, "Baseline")) return 1;
+  if (strstr(name, "Main")) return 2;
+  if (strstr(name, "High")) return 3;
+  return 0;
+}
+
+static uint32_t entropyCode(const char *name) {
+  if (!name || !*name) return 0;
+  if (strstr(name, "CABAC")) return 2;
+  if (strstr(name, "CAVLC")) return 1;
+  return 0;
+}
+
+static uint32_t primariesCode(const char *name) {
+  if (!name || !*name) return 0;
+  if (strstr(name, "709")) return 1;
+  if (strstr(name, "601")) return 3;
+  if (strstr(name, "EBU_3213")) return 2;
+  if (strstr(name, "2020")) return 4;
+  if (strstr(name, "P3")) return 5;
+  return 0;
+}
+
+static uint32_t transferCode(const char *name) {
+  if (!name || !*name) return 0;
+  if (strstr(name, "709") || strstr(name, "240M") || strstr(name, "170M")) return 1;
+  if (strstr(name, "sRGB")) return 2;
+  if (strstr(name, "Linear")) return 3;
+  if (strstr(name, "2084") || strstr(name, "PQ")) return 4;
+  if (strstr(name, "HLG")) return 5;
+  return 0;
+}
+
+static uint32_t matrixCode(const char *name) {
+  if (!name || !*name) return 0;
+  if (strstr(name, "709")) return 1;
+  if (strstr(name, "601_625")) return 2;
+  if (strstr(name, "601_4") || strstr(name, "170M") || strstr(name, "601")) return 3;
+  if (strstr(name, "2020")) return 4;
+  if (strstr(name, "240M")) return 5;
+  return 0;
+}
+
+static void put32(uint8_t *p, uint32_t value) {
+  p[0] = (uint8_t)(value >> 24);
+  p[1] = (uint8_t)(value >> 16);
+  p[2] = (uint8_t)(value >> 8);
+  p[3] = (uint8_t)value;
+}
+
+static void buildHeader(const struct Encoder *e, uint8_t *header, uint32_t flags) {
+  uint32_t fps = 30;
+  if (e->expectedFps >= 1 && e->expectedFps <= 240) fps = (uint32_t)(e->expectedFps + 0.5);
+  if (fps < 1) fps = 1;
+  uint32_t bitrate = 0;
+  if (e->averageBitRate > 0) {
+    double rounded = e->averageBitRate + 0.5;
+    bitrate = rounded > UINT32_MAX ? UINT32_MAX : (uint32_t)rounded;
+  }
+  uint32_t keySeconds = 1;
+  if (e->keyFrameSeconds > 0)
+    keySeconds = (uint32_t)(e->keyFrameSeconds + 0.5);
+  else if (e->keyFrameFrames > 0)
+    keySeconds = (uint32_t)(e->keyFrameFrames / fps + 0.5);
+  if (keySeconds < 1) keySeconds = 1;
+  if (keySeconds > 10) keySeconds = 10;
+  uint32_t fields[16] = {
+    0x49454e43u,  // "IENC" handshake magic
+    1,            // protocol version
+    (uint32_t)e->width,
+    (uint32_t)e->height,
+    fps,
+    bitrate,
+    keySeconds,
+    1,            // codec: H.264/AVC (the only encoder this plugin registers)
+    profileCode(e->profileLevel),
+    0,            // level: 0 = let the encoder choose
+    entropyCode(e->entropyMode),
+    primariesCode(e->colorPrimaries),
+    transferCode(e->transferFunction),
+    matrixCode(e->ycbcrMatrix),
+    0,            // color range: limited (video range pixel buffers)
+    (e->allowFrameReordering ? 1u : 0u) | flags,
+  };
+  for (size_t i = 0; i < sizeof fields / sizeof fields[0]; ++i) put32(header + i * 4, fields[i]);
+}
+
+static int openEncoder(void) {
   int fd = open("/dev/idroid-camera-encoder", O_RDWR | O_CLOEXEC);
-  if (fd < 0) return false;
-  e->socket = fd;
-  struct timeval timeout = {2, 0};
+  if (fd < 0) return -1;
+  // A UHD codec session can take seconds to start under load before its first SPS/PPS.
+  struct timeval timeout = {10, 0};
   int one = 1;
   setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-  uint32_t words[] = {htonl(e->width), htonl(e->height)};
-  if (!transfer(fd, words, sizeof(words), true) || !transfer(fd, words, sizeof(words), false))
-    return false;
+  return fd;
+}
+
+// VideoToolbox sets ExpectedFrameRate and the other compression properties after start
+// returns, before the first EncodeFrame. start therefore probes that a hardware codec exists,
+// and the full configuration is exchanged on the first frame.
+static bool probeEncoder(struct Encoder *e) {
+  enum { kProbeFlag = 2 };
+  int fd = openEncoder();
+  if (fd < 0) return false;
+  uint8_t header[16 * 4];
+  buildHeader(e, header, kProbeFlag);
+  uint8_t status = 0;
+  bool ok = transfer(fd, header, sizeof header, true) && transfer(fd, &status, sizeof status, false);
+  close(fd);
+  return ok && status == 1;
+}
+
+static bool configure(struct Encoder *e) {
+  int fd = openEncoder();
+  if (fd < 0) return false;
+  uint8_t header[16 * 4];
+  buildHeader(e, header, 0);
+  uint32_t words[2] = {0, 0};
+  if (!transfer(fd, header, sizeof header, true) || !transfer(fd, words, sizeof words, false))
+    goto fail;
   size_t sizes[] = {ntohl(words[0]), ntohl(words[1])};
-  if (!sizes[0] || !sizes[1] || sizes[0] > UINT16_MAX || sizes[1] > UINT16_MAX) return false;
+  if (!sizes[0] || !sizes[1] || sizes[0] > UINT16_MAX || sizes[1] > UINT16_MAX) goto fail;
   NSMutableData *config = [NSMutableData dataWithLength:sizes[0] + sizes[1]];
-  if (!transfer(fd, config.mutableBytes, config.length, false)) return false;
+  if (!transfer(fd, config.mutableBytes, config.length, false)) goto fail;
   const uint8_t *params[] = {config.bytes, (const uint8_t *)config.bytes + sizes[0]};
-  return CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL, 2, params, sizes, 4, &e->format) == 0;
+  if (CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL, 2, params, sizes, 4, &e->format) != 0) goto fail;
+  e->socket = fd;
+  return true;
+fail:
+  close(fd);
+  return false;
 }
 
 static int start(CFTypeRef object, void *session, CMVideoDimensions size) {
@@ -100,7 +284,7 @@ static int start(CFTypeRef object, void *session, CMVideoDimensions size) {
   e->session = session;
   // Decline before accepting any source frames so VT can try its software encoder.
   atomic_fetch_add_explicit(&configuring, 1, memory_order_relaxed);
-  bool ready = configure(e);
+  bool ready = probeEncoder(e);
   atomic_fetch_sub_explicit(&configuring, 1, memory_order_relaxed);
   if (!ready) return kVTVideoEncoderNotAvailableNowErr;
   e->pixels = malloc(1 + (size_t)e->width * e->height * 3 / 2);
@@ -117,23 +301,69 @@ static int start(CFTypeRef object, void *session, CMVideoDimensions size) {
   return setAttributes(session, (CFDictionaryRef)attributes);
 }
 
+static bool sendIov(int fd, struct iovec *iov, int count) {
+  int index = 0;
+  while (index < count) {
+    while (index < count && iov[index].iov_len == 0) ++index;
+    if (index == count) return true;
+    struct msghdr msg = {0};
+    msg.msg_iov = iov + index;
+    msg.msg_iovlen = count - index;
+    ssize_t n = sendmsg(fd, &msg, 0);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    if (n == 0) return false;
+    size_t sent = (size_t)n;
+    while (sent > 0 && index < count) {
+      if (sent >= iov[index].iov_len) {
+        sent -= iov[index].iov_len;
+        iov[index].iov_len = 0;
+        ++index;
+      } else {
+        iov[index].iov_base = (uint8_t *)iov[index].iov_base + sent;
+        iov[index].iov_len -= sent;
+        sent = 0;
+      }
+    }
+  }
+  return true;
+}
+
 static bool sendPixel(struct Encoder *e, CVPixelBufferRef pixel, bool sync) {
   if (CVPixelBufferGetPixelFormatType(pixel) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
       CVPixelBufferGetWidth(pixel) != e->width || CVPixelBufferGetHeight(pixel) != e->height ||
       CVPixelBufferLockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly)) return false;
+  const uint8_t *plane[2] = {CVPixelBufferGetBaseAddressOfPlane(pixel, 0),
+                             CVPixelBufferGetBaseAddressOfPlane(pixel, 1)};
+  size_t stride[2] = {CVPixelBufferGetBytesPerRowOfPlane(pixel, 0),
+                      CVPixelBufferGetBytesPerRowOfPlane(pixel, 1)};
+  size_t rows[2] = {CVPixelBufferGetHeightOfPlane(pixel, 0),
+                    CVPixelBufferGetHeightOfPlane(pixel, 1)};
   e->pixels[0] = sync;
-  uint8_t *p = e->pixels + 1;
-  for (int i = 0; i < 2; ++i) {
-    const uint8_t *src = CVPixelBufferGetBaseAddressOfPlane(pixel, i);
-    size_t stride = CVPixelBufferGetBytesPerRowOfPlane(pixel, i);
-    size_t rows = e->height >> i;
-    for (size_t y = 0; y < rows; ++y) {
-      memcpy(p, src + y * stride, e->width);
-      p += e->width;
+  bool ok;
+  if (stride[0] == (size_t)e->width && stride[1] == (size_t)e->width &&
+      rows[0] == (size_t)e->height && rows[1] == (size_t)(e->height / 2)) {
+    // The planes are tight rows and the byte stream is flag, Y, UV: send them as they are.
+    struct iovec iov[3] = {
+      {e->pixels, 1},
+      {(void *)plane[0], (size_t)e->width * e->height},
+      {(void *)plane[1], (size_t)e->width * (e->height / 2)},
+    };
+    ok = sendIov(e->socket, iov, 3);
+  } else {
+    uint8_t *p = e->pixels + 1;
+    for (int i = 0; i < 2; ++i) {
+      for (size_t y = 0; y < rows[i]; ++y) {
+        memcpy(p, plane[i] + y * stride[i], e->width);
+        p += e->width;
+      }
     }
+    ok = transfer(e->socket, e->pixels, p - e->pixels, true);
   }
   CVPixelBufferUnlockBaseAddress(pixel, kCVPixelBufferLock_ReadOnly);
-  return transfer(e->socket, e->pixels, p - e->pixels, true);
+  return ok;
 }
 
 // Annex B can mix three- and four-byte start codes. MOV samples use four-byte lengths.
@@ -198,6 +428,12 @@ static OSStatus receiveSample(struct Encoder *e, CMTime pts, CMTime duration,
 static int encode(CFTypeRef object, void *source, CVPixelBufferRef pixel, CMTime pts, CMTime duration,
                   CFDictionaryRef options, VTEncodeInfoFlags *flags) {
   struct Encoder *e = CMBaseObjectGetDerivedStorage(object);
+  if (!e->format) {
+    atomic_fetch_add_explicit(&configuring, 1, memory_order_relaxed);
+    bool ready = configure(e);
+    atomic_fetch_sub_explicit(&configuring, 1, memory_order_relaxed);
+    if (!ready) return kVTVideoEncoderMalfunctionErr;
+  }
   bool sync = [((NSDictionary *)options)[(id)kVTEncodeFrameOptionKey_ForceKeyFrame] boolValue];
   // Don't stall upstream processing on a codec round trip. Bound the number
   // of outstanding replies and preserve submission order through flush.
@@ -232,16 +468,44 @@ static int complete(CFTypeRef object, CMTime until) {
   return atomic_load(&e->failure);
 }
 
+static int copySupportedPropertyDictionary(CFTypeRef self, CFTypeRef *out) {
+  (void)self;
+  if (!out) return -12780;
+  static CFTypeRef supported;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    NSDictionary *empty = @{};
+    supported = CFRetain((CFTypeRef) @{
+      @"CompressionSessionOptions": empty,
+      @"ExpectedFrameRate": empty,
+      @"AverageBitRate": empty,
+      @"MaxKeyFrameInterval": empty,
+      @"MaxKeyFrameIntervalDuration": empty,
+      @"AllowFrameReordering": empty,
+      @"ProfileLevel": empty,
+      @"H264EntropyMode": empty,
+      @"ColorPrimaries": empty,
+      @"TransferFunction": empty,
+      @"YCbCrMatrix": empty,
+      @"RealTime": empty,
+    });
+  });
+  *out = CFRetain(supported);
+  return 0;
+}
+
 static int create(OSType type, CFAllocatorRef allocator, CFTypeRef *out) {
   static const struct Base base = {.version = 1, .storage = sizeof(struct Encoder),
-                                  .invalidate = invalidate, .finalize = finalize};
+                                  .invalidate = invalidate, .finalize = finalize,
+                                  .set = setProperty};
   static const struct {
     uintptr_t version;
     typeof(start) *begin;
     typeof(encode) *frame;
     typeof(complete) *finish;
-    void *supported, *properties, *serializable;
-  } methods = {1, start, encode, complete, NULL, NULL, NULL};
+    void *copy_supported;
+    void *reserved[17];
+  } methods = {2, start, encode, complete, (void *)copySupportedPropertyDictionary, {0}};
   static const struct Table table = {NULL, &base, &methods};
   int rc = CMDerivedObjectCreate(allocator, &table, encoderClass(), out);
   if (!rc) {

@@ -12,7 +12,33 @@ Android camera access.
 The bridge sends NV12 preview and still buffers over a local socket. If Camera2
 rejects the paired streams, it uses preview frames for still capture. During a
 socket write, the bridge keeps just the most recent waiting preview. Still
-images are delivered in order.
+images are delivered in order. Every frame is packed as it is
+taken into one of five frame buffers (four in flight at most), so a short
+stall of the guest's pump costs no frame at 60 fps.
+
+## 60 fps streams
+
+The profile has 720p60 and 1080p60 device formats, and the firmware's High60
+presets map to them. The stream tells the app what it asked for on the
+camera socket: 0x02 with a little-endian 32-bit frame rate (at start and
+whenever MinimumFrameRate or MaximumFrameRate is set), 0x04 with the width
+and height of its video consumer's buffer pool (the viewfinder's where there
+is none), and 0x03 with the counts of frames read, given to the capture graph
+and left without a pixel buffer. CameraLink asks Camera2 for `[fps, fps]` as
+a session parameter and streams frames in the announced shape where the
+camera lists it for YUV, up to 1080p. The telephoto stream takes
+camera socket mode 9.
+
+Above 30 fps CameraLink asks for the frames unsharpened (`EDGE_MODE` off):
+at 60 fps the HAL sharpens the noise of a single frame into bright rims,
+where its 30 fps frames are denoised over several frames first. Once the
+stream's first capture result reports the mode off, its frames carry bit 7
+in their kind byte and the provider sharpens their luma itself (`sharpen.h`,
+0.4 ms for a 1080p frame): 64 in 256ths, which measures like the 30 fps
+frames do. Stills keep the camera's own sharpening. The camera's noise
+reduction modes make no difference at 60 fps on a Snapdragon 8 Gen 3, where
+its vendor sharpening strength does. `IDROID_CAMERA_SHARPEN` in the guest's
+environment sets the amount, 0 to 256, to try one on a phone.
 
 The guest viewfinder skips closely spaced late frames at the preview sink,
 downstream of the recording branch. It converts NV12 to BGRA with vImage for
@@ -27,13 +53,29 @@ the two Android streams and reopen the first available lens.
 ## Hardware AVC recording
 
 For H.264 camera recordings the ISP registers a local VideoToolbox encoder.
-It opens camera socket mode 8 through `/dev/idroid-camera-encoder`. Android
-selects a hardware AVC encoder on API 29 or later by its advertised format,
-dimensions and NV12 support. A black test frame must produce output without
-lookahead. Its SPS and PPS configure the guest format, and the first real
-frame requests a new keyframe. If setup fails, VideoToolbox can select the
-original software encoder. An error after recording starts is reported to
-the session so the movie does not mix two encoders' parameter sets.
+It opens camera socket mode 8 through `/dev/idroid-camera-encoder`. At start
+the guest sends a 64-byte big-endian probe handshake and expects one status
+byte (1 if a hardware codec can take the format): if setup fails,
+VideoToolbox can select the original software encoder. The full handshake is
+sent on the first frame, after VideoToolbox has set the compression properties
+on the encoder's CMBaseObject (`ExpectedFrameRate`, `AverageBitRate`,
+`ProfileLevel`, `ColorPrimaries`, `YCbCrMatrix` and so on; VideoToolbox sets
+them after start returns): magic `IENC` (`0x49454e43`), version 1, width,
+height, frame rate, average bitrate, keyframe seconds, codec (1 = H.264), AVC
+profile, level (0 = encoder's choice), entropy mode, color primaries, transfer
+function, YCbCr matrix, color range (0 = limited, 1 = full) and flags (bit 0 =
+allow frame reordering, bit 1 = probe). Android replies to the full handshake
+with the SPS and PPS sizes and bytes. Thus a 60 fps session configures a 60 fps,
+23.328 Mbit/s encoder instead of a fixed 30 fps one. Color standards are coded
+1 BT.709, 2 BT.601-625, 3 BT.601-525 (ITU-R BT.601-4), 4 BT.2020, 5 P3/SMPTE
+240M; transfer 1 SDR video, 2 sRGB, 3 linear, 4 PQ, 5 HLG; profiles 1 Baseline,
+2 Main, 3 High, 4 Constrained Baseline, 5 Constrained High; entropy 1 CAVLC,
+2 CABAC. Android selects a hardware AVC encoder on API 29 or later by its
+advertised format, dimensions, frame rate, NV12 support and, when requested,
+profile. A black test frame must produce output without lookahead. Its SPS and
+PPS configure the guest format, and the first real frame requests a new
+keyframe. An error after recording starts is reported to the session so the
+movie does not mix two encoders' parameter sets.
 
 The encoder accepts up to six outstanding frames so the first replies can
 arrive while the capture graph drains. During hardware setup and the next

@@ -34,6 +34,7 @@
 
 #include "aks.h"
 #include "acm.h"
+#include "applejpeg.h"
 #include "battery.h"
 #include "bluetooth.h"
 #include "commpage.h"
@@ -662,6 +663,48 @@ void add_credential_manager() {
   n.props.dict = {{"IOClass", str("AppleCredentialManager")},
                   {"IOProviderClass", str("IOResources")},
                   {"IOUserClientClass", str("AppleCredentialManagerUserClient")}};
+  n.parent = parent;
+  g_nodes[parent].children.push_back(static_cast<int>(g_nodes.size()));
+  g_nodes.push_back(std::move(n));
+}
+
+// AppleJPEGDriver is the IOKit service CMPhoto's hardware JPEG encoder and decoder open.
+// The guest capture profile has none (it is a kext in the firmware's kernelcache); ikernel
+// answers its encode user client with a software baseline JPEG encoder (kernel/applejpeg.cpp)
+// so CMPhoto's Live Photo intermediate JPEG staging works. Only seen by cameracaptured, the
+// process whose Iris staging node needs it, so other CMPhoto users stay on its software paths.
+void add_apple_jpeg() {
+  int parent = -1;
+  uint64_t top = 0;
+  for (size_t i = 0; i < g_nodes.size(); ++i) {
+    if (g_nodes[i].cls == "AppleJPEGDriver") return;
+    if (parent < 0 && g_nodes[i].cls == "IOResources") parent = static_cast<int>(i);
+    if (g_nodes[i].id > top) top = g_nodes[i].id;
+  }
+  if (parent < 0) return;
+  auto str = [](const char* s) {
+    Value v;
+    v.t = Value::kString;
+    v.s = s;
+    return v;
+  };
+  auto num = [](uint64_t x, uint32_t bits) {
+    Value v;
+    v.t = Value::kNumber;
+    v.num = x;
+    v.bits = bits;
+    return v;
+  };
+  Node n;
+  n.name = n.cls = "AppleJPEGDriver";
+  n.chain = {"AppleJPEGDriver", "IOService", "IORegistryEntry", "OSObject"};
+  n.id = ++top;
+  n.planes = 1;
+  n.props.t = Value::kDict;
+  n.props.dict = {{"IOClass", str("AppleJPEGDriver")},
+                  {"IOProviderClass", str("IOResources")},
+                  {"IOUserClientClass", str("AppleJPEGDriverUserClient")},
+                  {"AppleJPEGNumCores", num(1, 32)}};
   n.parent = parent;
   g_nodes[parent].children.push_back(static_cast<int>(g_nodes.size()));
   g_nodes.push_back(std::move(n));
@@ -1447,6 +1490,7 @@ void load() {
   add_virtual_services();
   // The iOS passcode model has no macOS prelogin context for SecurityAgent.
   if (!identity::mac()) add_credential_manager();
+  if (!identity::mac()) add_apple_jpeg();
   for (size_t i = 0; i < g_nodes.size() && g_battery < 0; ++i)
     if (conforms(g_nodes[i], "IOPMPowerSource")) g_battery = static_cast<int>(i);
   add_devices(kUsageKeyboard, g_keyboards, &Node::keyboard);
@@ -1817,6 +1861,7 @@ bool matches(int i, const Value& m) {
   const Node& n = g_nodes[i];
   // A program kept from the GPU finds no accelerator, and Metal gives it no device.
   if (n.cls == "RgfxAccelerator" && gpu::kept_from_here()) return false;
+  if (n.cls == "AppleJPEGDriver" && !applejpeg::available()) return false;
   if (!published(n)) return false;
   if (const Value* v = m.get("IOProviderClass"))
     if (!conforms(n, v->s)) return false;
@@ -5733,6 +5778,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             copy_latest(g_latest_motion);
           }
         }
+      } else if (cls == "AppleJPEGDriver") {
+        if (async) { out.ret = kIOReturnUnsupported; return true; }
+        out.ret = applejpeg::method(selector, inband, obytes);
+        if (out.ret) return true;
+        inband_out = static_cast<uint32_t>(obytes.size());
       } else if (cls == "AppleM2ScalerCSCDriver" && !async) {
         // CPU scaler::transfer does not wait on or signal IOSurfaceSharedEvent ports carried in
         // IOSurfaceAccelerator requests. Returning success without signaling leaves CARenderServer
