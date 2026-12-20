@@ -38,12 +38,16 @@ the requested rate, preferring a fixed range, and rebuilds at 30 fps if Camera2
 rejects a high-rate session. Its underdelivery measurement uses the current
 configuration's capture callbacks and sensor timestamps, never socket-write
 completion. A single low-rate session only marks the combination suspect;
-a repeat rejects it, while a later good session clears that suspicion. It streams
-frames in the announced shape where the camera lists it for YUV, up to
-3840x2160. A larger video consumer joining a running preview makes the provider
-discard the old-size frame and reconnect with a new shape handshake; smaller
-data outputs continue to share the current source. The telephoto stream takes
-camera socket mode 9.
+a repeat rejects it, while a later good session clears that suspicion. A paired
+still/video refusal gets a video-only trial before it can affect capability
+history; transient camera access or lifecycle failures never do. CameraLink
+streams frames in the announced shape where the camera lists it for YUV, up to
+3840x2160. With software 90/270-degree rotation, UHD is offered only when the
+camera lists a real 2160x3840 YUV source, rather than cropping and enlarging a
+landscape frame. A larger video consumer joining a running preview makes the
+provider discard the old-size frame and reconnect with a new shape handshake;
+smaller data outputs continue to share the current source. The telephoto stream
+takes camera socket mode 9.
 
 Above 30 fps CameraLink asks for the frames unsharpened (`EDGE_MODE` off):
 at 60 fps the HAL sharpens the noise of a single frame into bright rims,

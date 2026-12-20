@@ -64,6 +64,7 @@ type codePatch struct {
 	expect      []uint32
 	words       []uint32
 	previous    []uint32 // an earlier generated form, accepted instead of the sum's original bytes
+	alternate   []uint32 // the other recorded generated form, while a pending transition has another Curr
 	original    []uint32 // the firmware's own words, proven by the GPU restore file (legacy roots)
 	sum         string   // the SHA-256, in hex, of the bytes that words replaces
 }
@@ -515,11 +516,13 @@ func cameraPatchParamsForCacheDir(dir string) cameraPatchParams {
 	return cameraPatchParams{}
 }
 
-// cameraPatchState is what a generated CameraUI patch replaced and what it became: an
-// inventory change or removal moves between the two without needing the firmware again.
+// cameraPatchState is what a generated CameraUI patch replaced, what it should become, and,
+// while a transition is pending, the other generated form the cache may still hold. Recovery
+// accepts both Curr and Prev; the completed transition drops Prev without needing the firmware.
 type cameraPatchState struct {
 	Orig []uint32 `json:"orig"`
 	Curr []uint32 `json:"curr"`
+	Prev []uint32 `json:"prev,omitempty"`
 }
 
 // cameraWritten is the pre-patch content of this patchCache run's camera patches.
@@ -1584,15 +1587,20 @@ func applyCodePatches(b []byte) (int, error) {
 			if !same {
 				// A generated patch's earlier form is a valid base too: an inventory
 				// change rewrites it without the firmware's original bytes.
-				generated := len(p.previous) > 0
-				if generated {
-					for i, w := range p.previous {
+				generated := false
+				matches := func(words []uint32) bool {
+					if len(words) == 0 {
+						return false
+					}
+					for i, w := range words {
 						if le.Uint32(b[off+uint64(i)*4:]) != w {
-							generated = false
-							break
+							return false
 						}
 					}
+					return true
 				}
+				// Either side of a pending transition is a valid recovery base.
+				generated = matches(p.previous) || matches(p.alternate)
 				if !generated && len(p.original) == 0 {
 					ok := true
 					for i, w := range p.expect {
@@ -1941,6 +1949,7 @@ func cameraPatchTransitions(dir string) map[uint64]cameraPatchState {
 		covered[activePatches[i].addr] = true
 		if st, ok := state[activePatches[i].addr]; ok {
 			activePatches[i].previous = st.Curr
+			activePatches[i].alternate = st.Prev
 		} else if len(legacy) > 0 {
 			// A root patched before the state file existed: a complete, digest-verified
 			// restore record proves the firmware's own words, so an earlier generated
@@ -1951,7 +1960,7 @@ func cameraPatchTransitions(dir string) map[uint64]cameraPatchState {
 	for addr, st := range state {
 		if !covered[addr] && len(st.Orig) > 0 {
 			// Restore only from the exact generated form (expect), never over other content.
-			activePatches = append(activePatches, codePatch{addr: addr, expect: st.Curr, words: st.Orig, previous: st.Curr, camera: true, unpatch: true})
+			activePatches = append(activePatches, codePatch{addr: addr, expect: st.Curr, words: st.Orig, previous: st.Curr, alternate: st.Prev, camera: true, unpatch: true})
 		}
 	}
 	return state
@@ -1983,61 +1992,131 @@ func recordCameraPatchState(dir string, state map[uint64]cameraPatchState) error
 	return writeCameraPatchState(dir, newState)
 }
 
-// cameraPatchOriginal reads a patch's verified original bytes before any file is modified.
-// An already applied or earlier generated form has no original here: it must come from the
-// existing transition state or a digest-verified legacy restore record instead.
-func cameraPatchOriginal(dir string, p *codePatch) []uint32 {
+// cameraPatchWords reads the current form of every requested patch in one pass over the
+// cache files. Only the header, mapping table and matching patch ranges are read.
+func cameraPatchWords(dir string, patches []*codePatch) map[uint64][]uint32 {
+	current := map[uint64][]uint32{}
+	if len(patches) == 0 {
+		return current
+	}
 	files, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
-		return nil
+		return current
 	}
+	resolved := map[uint64]bool{} // the first successfully read containing mapping decides
 	for _, path := range files {
 		if !cacheFileName.MatchString(filepath.Base(path)) {
 			continue
 		}
-		b, err := os.ReadFile(path)
-		if err != nil || len(b) < 7 || !strings.HasPrefix(string(b[:7]), "dyld_v1") {
-			continue
+		cameraPatchWordsFile(path, patches, current, resolved)
+	}
+	return current
+}
+
+func cameraPatchWordsFile(path string, patches []*codePatch, current map[uint64][]uint32,
+	resolved map[uint64]bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() < 0 {
+		return
+	}
+	fileSize := uint64(info.Size())
+	readAt := func(off uint64, b []byte) bool {
+		n, err := f.ReadAt(b, int64(off))
+		return err == nil && n == len(b)
+	}
+	var header [0x18]byte
+	if fileSize < uint64(len(header)) || !readAt(0, header[:]) || !strings.HasPrefix(string(header[:7]), "dyld_v1") {
+		return
+	}
+	off, count := uint64(le.Uint32(header[0x10:])), uint64(le.Uint32(header[0x14:]))
+	tableBytes := count * 32
+	if off > fileSize || tableBytes > fileSize-off {
+		return
+	}
+	table := make([]byte, tableBytes)
+	if !readAt(off, table) {
+		return
+	}
+	for i := uint64(0); i < count; i++ {
+		entry := table[i*32:]
+		addr, size := le.Uint64(entry), le.Uint64(entry[8:])
+		foff := le.Uint64(entry[16:])
+		if foff > fileSize || size > fileSize-foff {
+			return // the same malformed mapping makes plainMappings reject this file
 		}
-		maps, err := plainMappings(b)
-		if err != nil {
-			continue
-		}
-		for _, m := range maps {
-			if p.addr < m.addr || p.addr >= m.addr+m.size {
+		for _, p := range patches {
+			if resolved[p.addr] || p.addr < addr {
 				continue
 			}
-			off := m.foff + p.addr - m.addr
+			delta := p.addr - addr
 			n := uint64(len(p.words)) * 4
-			if off > uint64(len(b)) || n > uint64(len(b))-off {
-				return nil
+			if delta >= size || n > size-delta {
+				continue
 			}
-			raw := b[off : off+n]
-			same := true
-			for i, w := range p.words {
-				same = same && le.Uint32(raw[i*4:]) == w
+			raw := make([]byte, n)
+			if !readAt(foff+delta, raw) {
+				continue
 			}
-			if same {
-				return nil // already the intended words: no original to discover here
+			resolved[p.addr] = true
+			words := make([]uint32, len(p.words))
+			for i := range words {
+				words[i] = le.Uint32(raw[i*4:])
 			}
-			sum := sha256.Sum256(raw)
-			if p.sum == "" || hex.EncodeToString(sum[:]) != p.sum {
-				return nil // not verified as the firmware's original
-			}
-			orig := make([]uint32, len(p.words))
-			for i := range orig {
-				orig[i] = le.Uint32(raw[i*4:])
-			}
-			return orig
+			current[p.addr] = words
 		}
 	}
-	return nil
+}
+
+// cameraPatchOriginals verifies which current words are the firmware's original. An already
+// applied or earlier generated form has no original here: it must come from the transition
+// state or a digest-verified legacy restore record instead.
+func cameraPatchOriginals(patches []*codePatch, current map[uint64][]uint32) map[uint64][]uint32 {
+	originals := map[uint64][]uint32{}
+	for _, p := range patches {
+		orig, ok := current[p.addr]
+		if !ok || slices.Equal(orig, p.words) {
+			continue
+		}
+		raw := make([]byte, len(orig)*4)
+		for i, word := range orig {
+			le.PutUint32(raw[i*4:], word)
+		}
+		sum := sha256.Sum256(raw)
+		if p.sum == "" || hex.EncodeToString(sum[:]) != p.sum {
+			continue // not verified as the firmware's original
+		}
+		originals[p.addr] = orig
+	}
+	return originals
 }
 
 // prepareCameraPatchState atomically records every intended transition before patchCache
 // modifies a mapping. After an interruption, both sides are recoverable: original bytes are
 // verified and patched again, while intended words retain their original from this record.
 func prepareCameraPatchState(dir string, state map[uint64]cameraPatchState) error {
+	var missing, inspect []*codePatch
+	for i := range activePatches {
+		p := &activePatches[i]
+		if !p.camera || p.unpatch {
+			continue
+		}
+		st, ok := state[p.addr]
+		if !ok && len(p.original) == 0 {
+			missing = append(missing, p)
+			inspect = append(inspect, p)
+		} else if ok && len(st.Prev) > 0 && !slices.Equal(st.Curr, p.words) {
+			// A prior pending transition may already have reached the cache. Read which
+			// side it holds before replacing the record with another pending target.
+			inspect = append(inspect, p)
+		}
+	}
+	current := cameraPatchWords(dir, inspect)
+	originals := cameraPatchOriginals(missing, current)
 	pending := map[uint64]cameraPatchState{}
 	for addr, st := range state {
 		pending[addr] = st // an unpatch stays retryable until the final record
@@ -2047,18 +2126,27 @@ func prepareCameraPatchState(dir string, state map[uint64]cameraPatchState) erro
 		if !p.camera || p.unpatch {
 			continue
 		}
-		var orig []uint32
+		var orig, prev []uint32
 		if st, ok := state[p.addr]; ok {
 			orig = st.Orig
+			prev = st.Prev
+			// Keep the form the cache actually holds. With no previous pending form,
+			// Curr is the committed one; with one, a successful read distinguishes it
+			// from Prev. If no current form can be read, retain the old alternate;
+			// the writable pass still accepts only the two recorded forms.
+			if !slices.Equal(st.Curr, p.words) &&
+				(len(prev) == 0 || slices.Equal(current[p.addr], st.Curr)) {
+				prev = append([]uint32(nil), st.Curr...)
+			}
 		} else if len(p.original) > 0 {
 			orig = p.original
 		} else {
-			orig = cameraPatchOriginal(dir, p)
+			orig = originals[p.addr]
 		}
 		if len(orig) == 0 {
 			continue
 		}
-		pending[p.addr] = cameraPatchState{Orig: orig, Curr: append([]uint32(nil), p.words...)}
+		pending[p.addr] = cameraPatchState{Orig: orig, Curr: append([]uint32(nil), p.words...), Prev: prev}
 	}
 	return writeCameraPatchState(dir, pending)
 }

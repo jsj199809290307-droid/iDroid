@@ -390,8 +390,7 @@ final class CameraLink implements Closeable {
             configureSession(client);
         } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.w("iDroidCamera", "Cannot change frame rate", e);
-            if (!retryAt30(client, fps,
-                    e instanceof IllegalArgumentException && !pairedFailureNotVideoProof(client))) lose();
+            if (!retryConfigurationFailure(client, fps, e)) lose();
         }
     }
 
@@ -551,12 +550,6 @@ final class CameraLink implements Closeable {
         Size stream = rotation == 90 || rotation == 270 ? new Size(wanted.getHeight(), wanted.getWidth()) : wanted;
         for (Size size : sizes)
             if (size.equals(stream)) return stream;
-        // Where the camera lists only unrotated UHD, rotate those same pixels in software.
-        // Falling back to a 1080p preview here would turn an advertised UHD recording into
-        // an upscale; the inventory's unrotated UHD size is exactly what this path can use.
-        if (rotation == 90 || rotation == 270)
-            for (Size size : sizes)
-                if (size.equals(wanted)) return wanted;
         return fallback;
     }
 
@@ -566,11 +559,27 @@ final class CameraLink implements Closeable {
     // crop heuristic. UHD is offered only where Camera2 streams that YUV output at 30 fps or
     // faster (not a 1080p upscale), and is left out on memory-constrained phones. The preview
     // size remains the conservative fallback for a camera with none of the standard sizes.
+    private static boolean softwareQuarterTurn(CameraCharacteristics info) {
+        Integer mount = info.get(CameraCharacteristics.SENSOR_ORIENTATION);
+        int degrees = mount == null ? 0 : (mount + 270) % 360;
+        Integer rotation = scalerRotation(info, degrees);
+        int softwareRotation = rotation != null && rotation != CaptureRequest.SCALER_ROTATE_AND_CROP_NONE
+                ? 0 : degrees;
+        return softwareRotation == 90 || softwareRotation == 270;
+    }
+
     private static Size videoSize(Context context, CameraCharacteristics info, Size[] sizes) {
         Size[] standard = {new Size(3840, 2160), new Size(1920, 1080), new Size(1280, 720)};
         boolean constrained = constrainedMemory(context);
         for (Size size : standard) {
             if (constrained && size.equals(standard[0])) continue;
+            if (size.equals(standard[0]) && softwareQuarterTurn(info)
+                    && !recordingSizeAt(info, sizes, new Size(2160, 3840), 34000000L)) {
+                // After a quarter turn the guest's usable crop cannot come from landscape UHD:
+                // it would be enlarged back into the recording pool. Offer UHD only with the
+                // actual turned source; the inventory and frameSize use the same contract.
+                continue;
+            }
             if (recordingSizeAt(info, sizes, size, 34000000L)) return size;
         }
         return previewSize(context, sizes);
@@ -1299,8 +1308,10 @@ final class CameraLink implements Closeable {
             catch (IllegalArgumentException e) {
                 // A synchronous high-rate rejection gets the same 30 fps retry as a later
                 // rate change; only an ordinary paired-stream failure drops the still reader.
-                if (!retryHighRatePreviewOnly(client, client.fps)
-                        && !retryAt30(client, client.fps, !pairedFailureNotVideoProof(client))) retryPreviewOnly(client);
+                if (!retryConfigurationFailure(client, client.fps, e)) {
+                    if (stillReader != null) retryPreviewOnly(client);
+                    else lose();
+                }
             }
         } catch (IOException | CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.w("iDroidCamera", "Preview configuration failed", e);
@@ -1415,8 +1426,7 @@ final class CameraLink implements Closeable {
                     configured.setRepeatingRequest(preview, activeCaptureCallback, handler);
                     TorchLink.cameraStreaming(camera.getId(), torch);
                 } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
-                    if (!retryAt30(client, fps,
-                    e instanceof IllegalArgumentException && !pairedFailureNotVideoProof(client))) lose();
+                    if (!retryConfigurationFailure(client, fps, e)) lose();
                 }
                 catch (IOException e) { disconnect(client.socket); }
             }
@@ -1427,13 +1437,12 @@ final class CameraLink implements Closeable {
                     // without recording or falling back for the obsolete request.
                     try { configureSession(client); }
                     catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
-                        if (!retryAt30(client, client.fps, e instanceof IllegalArgumentException)) lose();
+                        if (!retryConfigurationFailure(client, client.fps, e)) lose();
                     }
                     return;
                 }
                 if (fps > 30 && client.fps == fps) {
-                    if (retryHighRatePreviewOnly(client, fps)) return;
-                    if (!retryAt30(client, fps, !pairedFailureNotVideoProof(client))) lose();
+                    if (!retryRejectedConfiguration(client, fps)) lose();
                     return;
                 }
                 try { retryPreviewOnly(client); }
@@ -1462,17 +1471,39 @@ final class CameraLink implements Closeable {
         return stillReader != null && client.sentPreview != null;
     }
 
+    private enum RetryOutcome {
+        NOT_ATTEMPTED, SUBMITTED, REJECTED, TRANSIENT
+    }
+
+    // Only a configuration-specific refusal may update capability history. Camera access and
+    // lifecycle failures are transient, including when they happen after the still reader closed.
+    private boolean retryConfigurationFailure(Client client, int fps, Exception failure) {
+        if (!(failure instanceof IllegalArgumentException)) return false;
+        return retryRejectedConfiguration(client, fps);
+    }
+
+    private boolean retryRejectedConfiguration(Client client, int fps) {
+        RetryOutcome outcome = retryHighRatePreviewOnly(client, fps);
+        if (outcome == RetryOutcome.SUBMITTED) return true;
+        if (outcome == RetryOutcome.TRANSIENT) return false;
+        boolean refusal = outcome == RetryOutcome.REJECTED || !pairedFailureNotVideoProof(client);
+        return retryAt30(client, fps, refusal);
+    }
+
     // A paired still/video rejection says nothing about video-only high-rate support. Before
     // dimensions are published, retry with the video reader alone at the requested rate; only
-    // a failure of that configuration itself may be recorded as a rate rejection.
-    private boolean retryHighRatePreviewOnly(Client client, int fps) {
-        if (fps <= 30 || client.fps != fps || stillReader == null || client.sentPreview != null) return false;
+    // a rejection of that configuration itself may be recorded as a rate rejection.
+    private RetryOutcome retryHighRatePreviewOnly(Client client, int fps) {
+        if (fps <= 30 || client.fps != fps || stillReader == null || client.sentPreview != null)
+            return RetryOutcome.NOT_ATTEMPTED;
         Log.w("iDroidCamera", "paired Camera2 outputs rejected; trying video alone at " + fps + " fps");
         try {
             retryPreviewOnly(client);
-            return true;
-        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
-            return false;
+            return RetryOutcome.SUBMITTED;
+        } catch (IllegalArgumentException e) {
+            return RetryOutcome.REJECTED;
+        } catch (CameraAccessException | IllegalStateException e) {
+            return RetryOutcome.TRANSIENT;
         }
     }
 

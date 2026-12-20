@@ -804,7 +804,9 @@ func TestStandalonePreparationDefersCameraPatches(t *testing.T) {
 // and a later UHD inventory can restore them instead of leaving an unverifiable override.
 func TestCameraPatchStateSurvivesInterruptedFirstApplication(t *testing.T) {
 	oldCode, oldPatches, oldParams, oldUUID := codePatches, activePatches, activeCameraPatchParams, activeCacheUUID
-	defer func() { codePatches, activePatches, activeCameraPatchParams, activeCacheUUID = oldCode, oldPatches, oldParams, oldUUID }()
+	defer func() {
+		codePatches, activePatches, activeCameraPatchParams, activeCacheUUID = oldCode, oldPatches, oldParams, oldUUID
+	}()
 	codePatches = nil
 
 	dir := t.TempDir()
@@ -1752,6 +1754,11 @@ func TestCameraPatchTransitions(t *testing.T) {
 			sum := sha256.Sum256(b[off : off+uint64(len(p.words))*4])
 			p.sum = hex.EncodeToString(sum[:])
 		}
+		if firstPass {
+			if err := prepareCameraPatchState(dir, state); err != nil {
+				t.Fatal(err)
+			}
+		}
 		_, err := applyCodePatches(b)
 		firstPass = false
 		if err != nil {
@@ -1775,6 +1782,64 @@ func TestCameraPatchTransitions(t *testing.T) {
 		t.Fatalf("second patch: telephoto stub = %g, want 2.5", got)
 	}
 
+	// An interrupted later transition must keep both the pending 4.0 form and the
+	// committed 2.5 form: the cache still holds 2.5, and recovery must accept it.
+	writeInventory(4.0)
+	selectCodePatches(dir)
+	state := cameraPatchTransitions(dir)
+	if err := prepareCameraPatchState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	_, interrupted := readCameraPatchState(dir)
+	if len(interrupted[0x1BF2AA4DC].Prev) == 0 {
+		t.Fatal("the pending transition did not retain the committed form")
+	}
+	// Stop here, before applying the pending words.
+	apply(4.0)
+	if got := teleStub(); got != 4.0 {
+		t.Fatalf("interrupted transition: telephoto stub = %g, want 4.0", got)
+	}
+
+	// Interrupt again after the cache changes but before the final record. Removing the
+	// inventory must recover directly from this pending state, without first committing 3.2.
+	writeInventory(3.2)
+	selectCodePatches(dir)
+	state = cameraPatchTransitions(dir)
+	if err := prepareCameraPatchState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyCodePatches(b); err != nil {
+		t.Fatalf("interrupted 3.2 transition: %v", err)
+	}
+	if got := teleStub(); got != 3.2 {
+		t.Fatalf("pending 3.2 transition: telephoto stub = %g, want 3.2", got)
+	}
+	_, interrupted = readCameraPatchState(dir)
+	if len(interrupted[0x1BF2AA4DC].Prev) == 0 {
+		t.Fatal("the cache-side transition did not retain the committed form")
+	}
+	// Stop here, after applying the pending words but before recordCameraPatchState.
+
+	// Change the inventory again and stop before applying it. The cache still holds 3.2,
+	// so that actual form must survive as Prev even though the pending record said 3.2
+	// and its own Prev said 4.0. Otherwise the next restore cannot recognize the cache.
+	// Persist the simulated mmap writes so preparation reads the same cache contents.
+	if err := os.WriteFile(filepath.Join(dir, "dyld_shared_cache_arm64e"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cacheForm := append([]uint32(nil), interrupted[0x1BF2AA4DC].Curr...)
+	writeInventory(2.5)
+	selectCodePatches(dir)
+	state = cameraPatchTransitions(dir)
+	if err := prepareCameraPatchState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	_, interrupted = readCameraPatchState(dir)
+	if got := interrupted[0x1BF2AA4DC].Prev; !slices.Equal(got, cacheForm) {
+		t.Fatalf("successive interruptions lost the cache's form: Prev = %#v, want %#v", got, cacheForm)
+	}
+	// Stop here too, before applying 2.5: the cache still holds 3.2.
+
 	// The inventory goes away: every override returns to the firmware's own words. The 4K30
 	// getter alone stays at NO, as it is with no inventory at all, and alone in the state
 	// file: nothing says the phone can record 4K.
@@ -1782,7 +1847,7 @@ func TestCameraPatchTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	selectCodePatches(dir)
-	state := cameraPatchTransitions(dir)
+	state = cameraPatchTransitions(dir)
 	if _, err := applyCodePatches(b); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
@@ -1840,8 +1905,8 @@ func TestCameraPatchTransitions(t *testing.T) {
 	if !cameraPatchesSkipped {
 		t.Error("a skipped transition was not flagged")
 	}
-	if _, err := os.Stat(filepath.Join(dir, cameraPatchStateFile)); !os.IsNotExist(err) {
-		t.Error("a skipped transition still wrote its state as complete")
+	if _, left := readCameraPatchState(dir); len(left) != 0 {
+		t.Errorf("a skipped transition wrote a completed state: %v", left)
 	}
 
 	// A dependent getter must not go in over an unverifiable stub, even where its own
