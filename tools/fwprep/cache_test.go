@@ -799,6 +799,89 @@ func TestStandalonePreparationDefersCameraPatches(t *testing.T) {
 	}
 }
 
+// The intended transition is persisted before the cache changes. If the process stops after
+// applying it but before the final record, a retry still knows the firmware's original words,
+// and a later UHD inventory can restore them instead of leaving an unverifiable override.
+func TestCameraPatchStateSurvivesInterruptedFirstApplication(t *testing.T) {
+	oldCode, oldPatches, oldParams, oldUUID := codePatches, activePatches, activeCameraPatchParams, activeCacheUUID
+	defer func() { codePatches, activePatches, activeCameraPatchParams, activeCacheUUID = oldCode, oldPatches, oldParams, oldUUID }()
+	codePatches = nil
+
+	dir := t.TempDir()
+	id, err := hex.DecodeString(phoneCacheUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := make([]byte, 0x1000+8)
+	copy(cache, "dyld_v1  arm64e")
+	copy(cache[0x58:], id)
+	le.PutUint32(cache[0x10:], 0x100)
+	le.PutUint32(cache[0x14:], 1)
+	le.PutUint64(cache[0x100:], is4k30Supported)
+	le.PutUint64(cache[0x108:], 8)
+	le.PutUint64(cache[0x110:], 0x1000)
+	le.PutUint32(cache[0x1000:], 0xD503201F)
+	le.PutUint32(cache[0x1004:], 0xD503201F)
+	path := filepath.Join(dir, "dyld_shared_cache_arm64e")
+	if err := os.WriteFile(path, cache, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	selectCodePatches(dir)
+	state := cameraPatchTransitions(dir)
+	for i := range activePatches {
+		p := &activePatches[i]
+		if !p.camera {
+			continue
+		}
+		sum := sha256.Sum256(cache[0x1000 : 0x1000+len(p.words)*4])
+		p.sum = hex.EncodeToString(sum[:])
+	}
+	if err := prepareCameraPatchState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	_, pending := readCameraPatchState(dir)
+	st, ok := pending[is4k30Supported]
+	if !ok || !slices.Equal(st.Orig, []uint32{0xD503201F, 0xD503201F}) ||
+		!slices.Equal(st.Curr, []uint32{0x52800000, 0xD65F03C0}) {
+		t.Fatalf("pending transition = %#v", st)
+	}
+	if _, err := applyCodePatches(cache); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate interruption here: the cache is patched, but no final record was made.
+
+	selectCodePatches(dir)
+	state = cameraPatchTransitions(dir)
+	if _, err := applyCodePatches(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordCameraPatchState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	_, kept := readCameraPatchState(dir)
+	if got := kept[is4k30Supported].Orig; !slices.Equal(got, []uint32{0xD503201F, 0xD503201F}) {
+		t.Fatalf("retry lost the original words: %#v", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "camera-capabilities.json"),
+		[]byte(`{"Back Camera":{"videoWidth":3840,"videoHeight":2160}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	selectCodePatches(dir)
+	state = cameraPatchTransitions(dir)
+	if _, err := applyCodePatches(cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordCameraPatchState(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	if got := le.Uint32(cache[0x1000:]); got != 0xD503201F {
+		t.Fatalf("the interrupted override could not be restored: %#08x", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, cameraPatchStateFile)); !os.IsNotExist(err) {
+		t.Fatal("the restored transition was not retired")
+	}
+}
+
 func TestMacIconIndexUpgrade(t *testing.T) {
 	old := activePatches
 	defer func() { activePatches = old }()

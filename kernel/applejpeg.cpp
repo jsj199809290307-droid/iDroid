@@ -11,6 +11,7 @@
 #include "iosurface.h"
 #include "jpeg.h"
 #include "log.h"
+#include "scaler.h"
 
 namespace idroid {
 extern char g_exe_path[1024];
@@ -40,8 +41,27 @@ uint64_t now_us() {
   return uint64_t(ts.tv_sec) * 1000000 + uint64_t(ts.tv_nsec) / 1000;
 }
 
-struct HeldSurface {
-  uint32_t id = 0;
+// The image surfaces used by the JPEG codec: the scaler's checks cover the shared RGB/YUV
+// formats, including each plane's geometry and allocation. L008 gets the same treatment here.
+bool jpegSurfaceLayout(const iosurface::Props& p) {
+  if (p.pixel_format != 0x4c303038) return scaler::knows(p);
+  if (!p.width || !p.height || p.plane_count > 1) return false;
+  const bool planar = p.plane_count == 1;
+  const iosurface::Plane& pl = p.planes[0];
+  const uint64_t offset = planar ? pl.offset : p.offset;
+  const uint64_t stride = planar ? pl.bytes_per_row : p.bytes_per_row;
+  const uint64_t elements = planar ? pl.bytes_per_element : p.bytes_per_element;
+  const uint64_t ew = planar ? pl.element_width : p.element_width;
+  const uint64_t eh = planar ? pl.element_height : p.element_height;
+  if (elements > 1 || ew > 1 || eh > 1 || stride < p.width) return false;
+  if (planar && (pl.width < p.width || pl.height < p.height)) return false;
+  uint64_t last = 0;
+  if (__builtin_mul_overflow(p.height - 1, stride, &last) ||
+      __builtin_add_overflow(last, p.width, &last)) return false;
+  return offset <= p.alloc_size && last <= p.alloc_size - offset;
+}
+
+struct HeldSurface {  uint32_t id = 0;
   iosurface::Props p{};
   uint8_t* base = nullptr;
   bool held = false;
@@ -132,6 +152,10 @@ int32_t encode(const std::string& in, std::vector<uint8_t>& out) {
     ILOG(kMissing, "AppleJPEG encode: unsupported source format %#x '%s'", src.p.pixel_format,
          fmt_code(src.p.pixel_format, sf));
     return kIOReturnUnsupported;
+  }
+  if (!jpegSurfaceLayout(src.p)) {
+    ILOG(kMissing, "AppleJPEG encode: source surface %u has an incompatible plane layout", src_id);
+    return kIOReturnBadArgument;
   }
   // The request's geometry fields have varied in order across request paths; pick the
   // first reading that describes a region inside the source surface, falling back to the
@@ -267,6 +291,13 @@ int32_t decode(const std::string& in, std::vector<uint8_t>& out) {
   }
   if (!surf.plane[0]) {
     ILOG(kMissing, "AppleJPEG decode: destination surface %u has no plane", dst_id);
+    return kIOReturnBadArgument;
+  }
+  iosurface::Props checked = dst.p;
+  if (!checked.width) checked.width = surf.width;
+  if (!checked.height) checked.height = surf.height;
+  if (!jpegSurfaceLayout(checked)) {
+    ILOG(kMissing, "AppleJPEG decode: destination surface %u has an incompatible plane layout", dst_id);
     return kIOReturnBadArgument;
   }
   iosurface::cpu_reads(src_id);

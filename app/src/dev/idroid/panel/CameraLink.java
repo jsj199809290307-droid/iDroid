@@ -390,7 +390,8 @@ final class CameraLink implements Closeable {
             configureSession(client);
         } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.w("iDroidCamera", "Cannot change frame rate", e);
-            if (!retryAt30(client, fps, e instanceof IllegalArgumentException)) lose();
+            if (!retryAt30(client, fps,
+                    e instanceof IllegalArgumentException && !pairedFailureNotVideoProof(client))) lose();
         }
     }
 
@@ -550,6 +551,12 @@ final class CameraLink implements Closeable {
         Size stream = rotation == 90 || rotation == 270 ? new Size(wanted.getHeight(), wanted.getWidth()) : wanted;
         for (Size size : sizes)
             if (size.equals(stream)) return stream;
+        // Where the camera lists only unrotated UHD, rotate those same pixels in software.
+        // Falling back to a 1080p preview here would turn an advertised UHD recording into
+        // an upscale; the inventory's unrotated UHD size is exactly what this path can use.
+        if (rotation == 90 || rotation == 270)
+            for (Size size : sizes)
+                if (size.equals(wanted)) return wanted;
         return fallback;
     }
 
@@ -1293,7 +1300,7 @@ final class CameraLink implements Closeable {
                 // A synchronous high-rate rejection gets the same 30 fps retry as a later
                 // rate change; only an ordinary paired-stream failure drops the still reader.
                 if (!retryHighRatePreviewOnly(client, client.fps)
-                        && !retryAt30(client, client.fps, true)) retryPreviewOnly(client);
+                        && !retryAt30(client, client.fps, !pairedFailureNotVideoProof(client))) retryPreviewOnly(client);
             }
         } catch (IOException | CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.w("iDroidCamera", "Preview configuration failed", e);
@@ -1408,7 +1415,8 @@ final class CameraLink implements Closeable {
                     configured.setRepeatingRequest(preview, activeCaptureCallback, handler);
                     TorchLink.cameraStreaming(camera.getId(), torch);
                 } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
-                    if (!retryAt30(client, fps, e instanceof IllegalArgumentException)) lose();
+                    if (!retryAt30(client, fps,
+                    e instanceof IllegalArgumentException && !pairedFailureNotVideoProof(client))) lose();
                 }
                 catch (IOException e) { disconnect(client.socket); }
             }
@@ -1425,7 +1433,7 @@ final class CameraLink implements Closeable {
                 }
                 if (fps > 30 && client.fps == fps) {
                     if (retryHighRatePreviewOnly(client, fps)) return;
-                    if (!retryAt30(client, fps, true)) lose();
+                    if (!retryAt30(client, fps, !pairedFailureNotVideoProof(client))) lose();
                     return;
                 }
                 try { retryPreviewOnly(client); }
@@ -1446,6 +1454,12 @@ final class CameraLink implements Closeable {
         } else {
             camera.createCaptureSession(targets, callback, handler);
         }
+    }
+
+    // An established preview with a separate still reader cannot prove video-only high-rate
+    // failure in place. Such a failure recovers at 30 without changing capability history.
+    private boolean pairedFailureNotVideoProof(Client client) {
+        return stillReader != null && client.sentPreview != null;
     }
 
     // A paired still/video rejection says nothing about video-only high-rate support. Before

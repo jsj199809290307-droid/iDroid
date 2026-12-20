@@ -25,7 +25,7 @@ final class VideoEncoderLink {
     private static final String MIME = MediaFormat.MIMETYPE_VIDEO_AVC;
     private static final int NV12 = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
     private static final int HANDSHAKE_MAGIC = 0x49454e43; // "IENC"
-    private static final int HANDSHAKE_VERSION = 1;
+    private static final int HANDSHAKE_VERSION = 2;
     private static final int CODEC_AVC = 1;
     private static final int PROBE_FLAG = 2;
     private static final int LEGACY_FRAME_RATE = 30;
@@ -39,7 +39,7 @@ final class VideoEncoderLink {
 
     /** Handshake from the guest's VideoToolbox encoder plugin. */
     private static final class Config {
-        int width, height, fps, bitrate, keySeconds, codec, profile, level, entropy;
+        int width, height, fps, bitrate, keyIntervalMs, codec, profile, level, entropy;
         int primaries, transfer, matrix, range, flags;
     }
 
@@ -94,13 +94,14 @@ final class VideoEncoderLink {
         Config config = new Config();
         if (first == HANDSHAKE_MAGIC) {
             int version = in.readInt();
-            if (version != HANDSHAKE_VERSION)
+            if (version != 1 && version != HANDSHAKE_VERSION)
                 throw new IOException("Unsupported AVC handshake version " + version);
             config.width = in.readInt();
             config.height = in.readInt();
             config.fps = in.readInt();
             config.bitrate = in.readInt();
-            config.keySeconds = in.readInt();
+            int keyInterval = in.readInt();
+            config.keyIntervalMs = version == 2 ? keyInterval : keyInterval * 1000;
             config.codec = in.readInt();
             config.profile = in.readInt();
             config.level = in.readInt();
@@ -116,7 +117,7 @@ final class VideoEncoderLink {
             config.height = in.readInt();
             config.fps = LEGACY_FRAME_RATE;
             config.bitrate = config.width * config.height * 9;
-            config.keySeconds = 1;
+            config.keyIntervalMs = 1000;
             config.codec = CODEC_AVC;
         }
         if (config.width <= 0 || config.height <= 0 || config.width > 4096 || config.height > 4096
@@ -124,7 +125,7 @@ final class VideoEncoderLink {
         if (config.codec != CODEC_AVC) return null;
         if (config.fps < 1 || config.fps > 240) config.fps = LEGACY_FRAME_RATE;
         if (config.bitrate <= 0) config.bitrate = config.width * config.height * 9;
-        if (config.keySeconds < 1 || config.keySeconds > 10) config.keySeconds = 1;
+        if (config.keyIntervalMs < 1 || config.keyIntervalMs > 10000) config.keyIntervalMs = 1000;
         if (config.range != 1) config.range = 0;
         return config;
     }
@@ -145,7 +146,7 @@ final class VideoEncoderLink {
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, NV12);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, config.fps);
         format.setInteger(MediaFormat.KEY_BIT_RATE, config.bitrate);
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, config.keySeconds);
+        format.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, config.keyIntervalMs / 1000.0f);
         format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
         format.setInteger(MediaFormat.KEY_LATENCY, 0);
         format.setInteger(MediaFormat.KEY_PRIORITY, 0);
@@ -248,7 +249,7 @@ final class VideoEncoderLink {
         // CameraLink bounds the handshake. A paused session can be idle for longer.
         socket.setSoTimeout(0);
         Log.i(TAG, codec.getName() + " ready " + width + "x" + height + " " + fps + " fps "
-                + config.bitrate + " bit/s " + config.keySeconds + "s key, color "
+                + config.bitrate + " bit/s " + (config.keyIntervalMs / 1000.0) + "s key, color "
                 + config.primaries + "/" + config.transfer + "/" + config.matrix + "/" + config.range
                 + ", profile " + config.profile + ", entropy " + config.entropy);
         // Let the next input reach MediaCodec while the previous frame is encoding.

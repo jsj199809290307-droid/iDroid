@@ -135,17 +135,9 @@ static void stream_send_shape_locked(struct StreamState *state, uint32_t width, 
   } while (n < 0 && errno == EINTR);
 }
 
-// Called with the stream lock held (stream_outputs needs the properties): the last output
-// that is not the still is a video consumer's where the graph has one, as the viewfinder's
-// comes first.
-static void output_shape(NSArray *outputs, uint32_t *width, uint32_t *height) {
-  NSDictionary *chosen = nil;
-  for (NSDictionary *output in outputs) {
-    if ([output[@"StillImage"] boolValue]) continue;
-    chosen = output;
-  }
-  if (!chosen && outputs.count) chosen = outputs.firstObject;
-  CVPixelBufferPoolRef pool = (CVPixelBufferPoolRef)chosen[@"BufferPool"];
+// A pool's dimensions, from its attributes or, where absent, one of its buffers.
+static void output_size(NSDictionary *output, uint32_t *width, uint32_t *height) {
+  CVPixelBufferPoolRef pool = (CVPixelBufferPoolRef)output[@"BufferPool"];
   if (!pool) return;
   CFDictionaryRef attributes = CVPixelBufferPoolGetPixelBufferAttributes(pool);
   CFNumberRef w = attributes ? CFDictionaryGetValue(attributes, kCVPixelBufferWidthKey) : NULL;
@@ -158,13 +150,33 @@ static void output_shape(NSArray *outputs, uint32_t *width, uint32_t *height) {
     *height = (uint32_t)hi;
     return;
   }
-  // A pool made without the shape in its attributes: one of its buffers tells it.
   CVPixelBufferRef pixel = NULL;
   if (!CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pixel)) {
     *width = (uint32_t)CVPixelBufferGetWidth(pixel);
     *height = (uint32_t)CVPixelBufferGetHeight(pixel);
     CVPixelBufferRelease(pixel);
   }
+}
+
+// Called with the stream lock held. Inspect every continuous output and choose the largest
+// required source, independent of NSDictionary enumeration order: a small data consumer must
+// never make the source smaller than preview, nor hide a newly enabled recording pool.
+static void output_shape(NSArray *outputs, uint32_t *width, uint32_t *height) {
+  uint64_t bestArea = 0;
+  bool continuous = false;
+  for (NSDictionary *output in outputs) {
+    if ([output[@"StillImage"] boolValue]) continue;
+    continuous = true;
+    uint32_t w = 0, h = 0;
+    output_size(output, &w, &h);
+    if (w && h && (uint64_t)w * h > bestArea) {
+      bestArea = (uint64_t)w * h;
+      *width = w;
+      *height = h;
+    }
+  }
+  if (!continuous && outputs.count)
+    output_size(outputs.firstObject, width, height);  // the old still-only fallback
 }
 
 static uint64_t torch_now_ns(void) {

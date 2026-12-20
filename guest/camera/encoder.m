@@ -207,21 +207,28 @@ static void buildHeader(const struct Encoder *e, uint8_t *header, uint32_t flags
     double rounded = e->averageBitRate + 0.5;
     bitrate = rounded > UINT32_MAX ? UINT32_MAX : (uint32_t)rounded;
   }
-  uint32_t keySeconds = 1;
-  if (e->keyFrameSeconds > 0)
-    keySeconds = (uint32_t)(e->keyFrameSeconds + 0.5);
-  else if (e->keyFrameFrames > 0)
-    keySeconds = (uint32_t)(e->keyFrameFrames / fps + 0.5);
-  if (keySeconds < 1) keySeconds = 1;
-  if (keySeconds > 10) keySeconds = 10;
+  // IENC v2 carries the tighter positive keyframe limit in whole milliseconds. The frame
+  // count limit is converted through the actual fps and combined with any duration limit;
+  // rounding no longer turns 30 frames at 60 fps into a looser one-second interval.
+  double keyInterval = 0;
+  if (e->keyFrameSeconds > 0) keyInterval = e->keyFrameSeconds;
+  if (e->keyFrameFrames > 0) {
+    double byFrames = e->keyFrameFrames / fps;
+    if (keyInterval <= 0 || byFrames < keyInterval) keyInterval = byFrames;
+  }
+  uint32_t keyMs = 1000;
+  if (keyInterval > 0) {
+    double ms = keyInterval * 1000;
+    keyMs = ms <= 1 ? 1 : ms >= 10000 ? 10000 : (uint32_t)(ms + 0.5);
+  }
   uint32_t fields[16] = {
     0x49454e43u,  // "IENC" handshake magic
-    1,            // protocol version
+    2,            // protocol version: keyIntervalMs, not whole seconds
     (uint32_t)e->width,
     (uint32_t)e->height,
     fps,
     bitrate,
-    keySeconds,
+    keyMs,
     1,            // codec: H.264/AVC (the only encoder this plugin registers)
     profileCode(e->profileLevel),
     0,            // level: 0 = let the encoder choose

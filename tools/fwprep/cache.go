@@ -1983,12 +1983,95 @@ func recordCameraPatchState(dir string, state map[uint64]cameraPatchState) error
 	return writeCameraPatchState(dir, newState)
 }
 
+// cameraPatchOriginal reads a patch's verified original bytes before any file is modified.
+// An already applied or earlier generated form has no original here: it must come from the
+// existing transition state or a digest-verified legacy restore record instead.
+func cameraPatchOriginal(dir string, p *codePatch) []uint32 {
+	files, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
+	if err != nil {
+		return nil
+	}
+	for _, path := range files {
+		if !cacheFileName.MatchString(filepath.Base(path)) {
+			continue
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || len(b) < 7 || !strings.HasPrefix(string(b[:7]), "dyld_v1") {
+			continue
+		}
+		maps, err := plainMappings(b)
+		if err != nil {
+			continue
+		}
+		for _, m := range maps {
+			if p.addr < m.addr || p.addr >= m.addr+m.size {
+				continue
+			}
+			off := m.foff + p.addr - m.addr
+			n := uint64(len(p.words)) * 4
+			if off > uint64(len(b)) || n > uint64(len(b))-off {
+				return nil
+			}
+			raw := b[off : off+n]
+			same := true
+			for i, w := range p.words {
+				same = same && le.Uint32(raw[i*4:]) == w
+			}
+			if same {
+				return nil // already the intended words: no original to discover here
+			}
+			sum := sha256.Sum256(raw)
+			if p.sum == "" || hex.EncodeToString(sum[:]) != p.sum {
+				return nil // not verified as the firmware's original
+			}
+			orig := make([]uint32, len(p.words))
+			for i := range orig {
+				orig[i] = le.Uint32(raw[i*4:])
+			}
+			return orig
+		}
+	}
+	return nil
+}
+
+// prepareCameraPatchState atomically records every intended transition before patchCache
+// modifies a mapping. After an interruption, both sides are recoverable: original bytes are
+// verified and patched again, while intended words retain their original from this record.
+func prepareCameraPatchState(dir string, state map[uint64]cameraPatchState) error {
+	pending := map[uint64]cameraPatchState{}
+	for addr, st := range state {
+		pending[addr] = st // an unpatch stays retryable until the final record
+	}
+	for i := range activePatches {
+		p := &activePatches[i]
+		if !p.camera || p.unpatch {
+			continue
+		}
+		var orig []uint32
+		if st, ok := state[p.addr]; ok {
+			orig = st.Orig
+		} else if len(p.original) > 0 {
+			orig = p.original
+		} else {
+			orig = cameraPatchOriginal(dir, p)
+		}
+		if len(orig) == 0 {
+			continue
+		}
+		pending[p.addr] = cameraPatchState{Orig: orig, Curr: append([]uint32(nil), p.words...)}
+	}
+	return writeCameraPatchState(dir, pending)
+}
+
 func patchCache(dir string) error {
 	selectCodePatches(dir)
 	state := cameraPatchTransitions(dir)
 	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
 	if err != nil {
 		return err
+	}
+	if err := prepareCameraPatchState(dir, state); err != nil {
+		return err // nothing has been mapped or modified yet
 	}
 	for _, p := range all {
 		if !cacheFileName.MatchString(filepath.Base(p)) {

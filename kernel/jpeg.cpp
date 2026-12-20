@@ -676,6 +676,7 @@ bool decode_jpeg(const uint8_t* data, size_t size, const SurfaceOut& dst,
   bool seen_sos = false;
   int scan_ns = 0, scan_idx[4] = {0}, scan_td[4] = {0}, scan_ta[4] = {0};
   size_t scan_pos = 0;
+  bool scan_seen[4] = {};
 
   while (pos + 1 < size) {
     if (data[pos] != 0xff) return false;
@@ -706,8 +707,8 @@ bool decode_jpeg(const uint8_t* data, size_t size, const SurfaceOut& dst,
       height = (seg[1] << 8) | seg[2];
       width = (seg[3] << 8) | seg[4];
       ncomp = seg[5];
-      if (!width || !height || ncomp < 1 || ncomp > 4 || slen < static_cast<size_t>(6 + 3 * ncomp))
-        return false;
+      if (!width || !height || (ncomp != 1 && ncomp != 3) || slen < static_cast<size_t>(6 + 3 * ncomp))
+        return false;  // only grayscale and three-component YCbCr are implemented
       max_h = max_v = 1;
       for (int i = 0; i < ncomp; ++i) {
         Comp& c = comps[i];
@@ -755,7 +756,8 @@ bool decode_jpeg(const uint8_t* data, size_t size, const SurfaceOut& dst,
         int found = -1;
         for (int k = 0; k < ncomp; ++k)
           if (comps[k].id == cs) found = k;
-        if (found < 0) return false;
+        if (found < 0 || scan_seen[found]) return false;  // unknown or duplicate component
+        scan_seen[found] = true;
         const int td = tabs >> 4, ta = tabs & 15;
         if (td > 3 || ta > 3 || !dct[td].valid || !act[ta].valid) return false;
         scan_idx[i] = found;
@@ -764,6 +766,7 @@ bool decode_jpeg(const uint8_t* data, size_t size, const SurfaceOut& dst,
         comps[found].dc_tab = td;
         comps[found].ac_tab = ta;
       }
+      if (scan_ns != ncomp) return false;  // one interleaved scan must cover every component
       if (seg[1 + 2 * scan_ns] != 0 || seg[2 + 2 * scan_ns] != 63 ||
           seg[3 + 2 * scan_ns] != 0)
         return false;  // only the baseline sequential scan

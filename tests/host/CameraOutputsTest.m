@@ -110,6 +110,27 @@ static void test_dynamic_outputs(void) {
   }
 }
 
+static void test_largest_output_shape(void) {
+  @autoreleasepool {
+    NSDictionary *preview = @{@"BufferPool": configuration(1920, 1080)[@"BufferPool"],
+                              @"StillImage": @NO};
+    NSDictionary *small = @{@"BufferPool": configuration(640, 480)[@"BufferPool"],
+                            @"StillImage": @NO};
+    NSDictionary *uhd = @{@"BufferPool": configuration(3840, 2160)[@"BufferPool"],
+                          @"StillImage": @NO};
+    for (NSArray *outputs in @[@[preview, small], @[small, preview]]) {
+      uint32_t w = 0, h = 0;
+      output_shape(outputs, &w, &h);
+      assert(w == 1920 && h == 1080);  // a small data output must not shrink the source
+    }
+    for (NSArray *outputs in @[@[small, uhd, preview], @[preview, small, uhd]]) {
+      uint32_t w = 0, h = 0;
+      output_shape(outputs, &w, &h);
+      assert(w == 3840 && h == 2160);  // a small consumer must not hide a new UHD pool
+    }
+  }
+}
+
 static void init_stream(void);
 
 static void test_larger_output_restarts(void) {
@@ -337,6 +358,7 @@ static void test_zero_timestamps(void) {
 int main(void) {
   @autoreleasepool {
     test_dynamic_outputs();
+    test_largest_output_shape();
     test_larger_output_restarts();
     test_larger_output_before_first_frame();
     test_stopped_resize_does_not_reopen();

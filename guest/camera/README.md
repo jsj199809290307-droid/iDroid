@@ -79,8 +79,9 @@ the final compression properties (`ExpectedFrameRate`, `AverageBitRate`,
 Before the first source frame the guest reconfigures the codec if those
 properties changed; if the final configuration is rejected, it reopens the
 already admitted default configuration instead of failing the recording. The
-handshake is magic `IENC` (`0x49454e43`), version 1, width, height, frame rate,
-average bitrate, keyframe seconds, codec (1 = H.264), AVC profile, level (0 =
+handshake is magic `IENC` (`0x49454e43`), version 2, width, height, frame rate,
+average bitrate, keyframe interval in whole milliseconds (the tighter of the
+frame-count and duration limits), codec (1 = H.264), AVC profile, level (0 =
 encoder's choice), entropy mode, color primaries, transfer function, YCbCr
 matrix, color range (0 = limited, 1 = full) and flags (bit 0 = allow frame
 reordering, bit 1 = the legacy capability probe). Android replies to the full
