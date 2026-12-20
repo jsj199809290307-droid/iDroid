@@ -475,7 +475,8 @@ func camera4kPatches(p cameraPatchParams) []codePatch {
 			words: []uint32{0x52800000, 0xD65F03C0}},
 		{addr: 0x1BF3D2404, sum: "5bbeb73b40b72538b21d23daaa42b863e30f486836a30caaf3cec71a33c03530",
 			words: []uint32{0x52800000, 0xD65F03C0}},
-		{addr: filterStub, sum: "a7562602f4450f3bda942ab764ebcb0377356f74b2229614f781157f6bf1f39a", words: stub},
+		// The digest covers all 32 replaced words, not just the zoom stubs' first eight.
+		{addr: filterStub, sum: "fa6300aa1040430cd106e397954ba77086c394cb1de4bcc718240e2d6090dfc9", words: stub},
 		{addr: shouldSwitch, sum: "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993",
 			words: []uint32{branch(shouldSwitch, filterStub)}},
 	}
