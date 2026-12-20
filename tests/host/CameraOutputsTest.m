@@ -197,6 +197,84 @@ static void test_larger_output_restarts(void) {
   }
 }
 
+static void test_still_delivery_during_resize(void) {
+  @autoreleasepool {
+    memset(&state, 0, sizeof(state));
+    init_stream();
+    CFTypeRef stream = CFSTR("still-during-resize");
+    state.device = "still-resize-socket";
+    state.port = CFRetain(CFSTR("PortTypeFront"));
+    state.shapeWidth = 1440;
+    state.shapeHeight = 1080;
+    state.pendingStills = 2;  // one response arrives below; the other must be replayed
+    __block int previews = 0, enlarged = 0, photos = 0;
+    FrameHandler preview = ^(CVPixelBufferRef image, CMTime pts) {
+      assert(CVPixelBufferGetWidth(image) == 1440);
+      if (++previews == 1)
+        set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)@{
+            @"PrimaryScaler": @YES, @"Extra": @YES, @"StillImage": @YES});
+    };
+    FrameHandler data = ^(CVPixelBufferRef image, CMTime pts) { enlarged++; };
+    FrameHandler photo = ^(CVPixelBufferRef image, CMTime pts) {
+      assert(CVPixelBufferGetWidth(image) == 16 && CVPixelBufferGetHeight(image) == 16);
+      photos++;
+    };
+    set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)@{
+        @"PrimaryScaler": @{@"PixelBufferHandler": [[preview copy] autorelease]},
+        @"Extra": @{@"PixelBufferHandler": [[data copy] autorelease]},
+        @"StillImage": @{@"PixelBufferHandler": [[photo copy] autorelease]}});
+    set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)@{
+        @"PrimaryScaler": configuration(1440, 1080), @"Extra": configuration(1920, 1080),
+        @"StillImage": configuration(16, 16)});
+    set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)@{
+        @"PrimaryScaler": @YES, @"Extra": @NO, @"StillImage": @YES});
+
+    int reopened[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, reopened));
+    struct FrameSize reopenedSizes[] = {{1920, 1080}, {16, 16}};
+    assert(write(reopened[1], reopenedSizes, sizeof(reopenedSizes)) == sizeof(reopenedSizes));
+    assert(!shutdown(reopened[1], SHUT_WR));
+    injected_open = reopened[0];
+
+    FILE *input = tmpfile();
+    assert(input);
+    struct FrameSize sizes[] = {{1440, 1080}, {16, 16}};
+    assert(fwrite(sizes, sizeof sizes, 1, input) == 1);
+    uint8_t *pixels = malloc(1440 * 1080 * 3 / 2);
+    memset(pixels, 42, 1440 * 1080 * 3 / 2);
+    for (int kind = 0; kind < 2; ++kind) {
+      uint8_t tag = (uint8_t)kind;
+      int64_t ts = 1000000000LL + kind * 33333333LL;
+      assert(fwrite(&tag, 1, 1, input) == 1);
+      assert(fwrite(&ts, sizeof ts, 1, input) == 1);
+      assert(fwrite(pixels, sizes[kind].width * sizes[kind].height * 3 / 2, 1, input) == 1);
+    }
+    free(pixels);
+    rewind(input);
+    state.control = dup(fileno(input)) + 1;
+    state.pumping = true;
+    pump(CFRetain(stream), dup(fileno(input)), state.session, CFSTR("PortTypeFront"));
+    fclose(input);
+    pthread_mutex_lock(&state.lock);
+    while (state.pumping || state.shapeWidth != 1920)
+      pthread_cond_wait(&state.done, &state.lock);
+    pthread_mutex_unlock(&state.lock);
+    assert(previews == 1 && enlarged == 0 && photos == 1);
+    assert(state.pendingStills == 1 && state.shapeWidth == 1920);
+
+    uint8_t handshake[15];
+    assert(read_all(reopened[1], handshake, sizeof(handshake)));
+    close(reopened[1]);
+    uint32_t width, height;
+    memcpy(&width, handshake + 6, 4);
+    memcpy(&height, handshake + 10, 4);
+    assert(handshake[0] == 2 && handshake[5] == 4);
+    assert(width == 1920 && height == 1080);
+    assert(handshake[14] == 1);  // replay the still request that had no response
+    stream_dispose(stream);
+  }
+}
+
 static void test_smaller_high_rate_output_restarts(bool rateFirst, bool splitSetters) {
   assert(!splitSetters || rateFirst);
   @autoreleasepool {
@@ -670,6 +748,7 @@ int main(void) {
     test_dynamic_outputs();
     test_largest_output_shape();
     test_larger_output_restarts();
+    test_still_delivery_during_resize();
     test_smaller_high_rate_output_restarts(false, false);
     test_smaller_high_rate_output_restarts(true, false);
     test_smaller_high_rate_output_restarts(true, true);

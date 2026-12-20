@@ -45,8 +45,11 @@ ordinary rates retain full-resolution stills and a successful paired 60 fps
 session clears the requirement. A single video-only low-rate session only marks
 the combination suspect; a repeat rejects it, while a later good session clears
 that suspicion. A paired still/video refusal gets a video-only trial before it
-can affect capability history; transient camera access or lifecycle failures
-never do. CameraLink
+can affect capability history; a refusal after dimensions were published queues
+that trial for the next connection. Transient camera access or lifecycle
+failures never change history. UHD requests use the ordinary rear source rather
+than a lower-capability preferred ultra-wide ID, and an unsupported UHD
+handshake is rejected instead of falling back to an upscaled preview. CameraLink
 streams frames in the announced shape where the camera lists it for YUV, up to
 3840x2160. With software 90/270-degree rotation, UHD is offered only when the
 camera lists a real 2160x3840 YUV source, rather than cropping and enlarging a
@@ -63,8 +66,12 @@ the pending rate. Publication revalidates the complete output set and rate after
 open, and a failed conditional restart retries when the missing properties
 return. A larger pool installed before a compatible rate discards frames rather
 than upscaling the old source. A still-only snapshot is not a continuous source
-and keeps publication pending until preview/video returns. Additional smaller
-data outputs and 30 fps shrinkage continue to share the current source. The telephoto stream takes camera socket
+and keeps publication pending until preview/video returns. Already received
+kind-1 responses are delivered to their valid still handler even during these
+transitions, and outstanding shutter requests are replayed after the replacement
+handshake. CameraLink queues shutters that arrive before its Camera2 session is
+configured and submits them from onConfigured. Additional smaller data outputs
+and 30 fps shrinkage continue to share the current source. The telephoto stream takes camera socket
 mode 9.
 
 Above 30 fps CameraLink asks for the frames unsharpened (`EDGE_MODE` off):

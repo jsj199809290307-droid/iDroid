@@ -74,6 +74,8 @@ final class CameraLink implements Closeable {
         final boolean tele;
         // Camera handler only. Each shutter byte needs its own frame on a preview-only stream.
         int pendingPreviewShots;
+        /** Shutter messages received before this client's Camera2 session was configured. */
+        int deferredStills;
         boolean asked; // UI thread only, once per guest connection
         // The guest reads the frame sizes once, at the start of its connection: what it was
         // told, as the streams deliver them (before rotation), for every camera opened after.
@@ -456,6 +458,9 @@ final class CameraLink implements Closeable {
                         && activity.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PREFER_WIDE, false);
                 Request request = client.front ? Request.FRONT : client.wide ? Request.WIDE
                         : preferWide ? Request.PREFER_WIDE : Request.BACK;
+                // Back Camera's UHD inventory belongs to the ordinary rear source. Never
+                // let the ultra-wide preference silently substitute a lower-resolution ID.
+                if (request == Request.PREFER_WIDE && isUhd(client.wanted)) request = Request.BACK;
                 picked = sources(activity, manager, request, client.sentCameraId).selected();
             }
             final Source source = picked;
@@ -545,6 +550,10 @@ final class CameraLink implements Closeable {
                           Math.min(1080, Math.min(w, h)));
     }
 
+    private static boolean isUhd(Size size) {
+        return size != null && (long) size.getWidth() * size.getHeight() >= 3840L * 2160L;
+    }
+
     // Resolve the actual Camera2 reader for a guest's requested recording shape. Inventory
     // eligibility and high-rate history use this same source, so a display fallback can never
     // make a rejection name a different resolution from the advertised mode.
@@ -561,6 +570,7 @@ final class CameraLink implements Closeable {
 
     private static Size frameSize(Size wanted, int rotation, Size[] sizes, Size fallback) {
         Size source = sourceSize(wanted, rotation, sizes);
+        if (source == null && isUhd(wanted)) return null;
         return source != null ? source : fallback;
     }
 
@@ -1337,6 +1347,8 @@ final class CameraLink implements Closeable {
             Size still = client.sentStill != null ? client.sentStill : source.still;
             Size preview = client.sentPreview != null ? client.sentPreview
                     : frameSize(client.wanted, copyRotation, source.sizes, previewSize(activity, source.sizes));
+            if (preview == null && isUhd(client.wanted))
+                throw new IllegalArgumentException("No native UHD source for the selected camera");
             if (preview == null) preview = still;
             client.videoOnlyRateTrial = false;
             boolean videoOnly = false;
@@ -1486,6 +1498,7 @@ final class CameraLink implements Closeable {
                     } : null;
                     activeCaptureCallback = sharpening;
                     configured.setRepeatingRequest(preview, activeCaptureCallback, handler);
+                    drainStillRequests(client);
                     TorchLink.cameraStreaming(camera.getId(), torch);
                 } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
                     if (!retryConfigurationFailure(client, fps, e)) lose();
@@ -1548,6 +1561,15 @@ final class CameraLink implements Closeable {
         RetryOutcome outcome = retryHighRatePreviewOnly(client, fps);
         if (outcome == RetryOutcome.SUBMITTED) return true;
         if (outcome == RetryOutcome.TRANSIENT) return false;
+        if (outcome == RetryOutcome.NOT_ATTEMPTED && fps > 30 && client.fps == fps
+                && pairedFailureNotVideoProof(client)) {
+            String id = highRateSource(client);
+            if (id != null && client.rateSize != null) {
+                videoOnlyRateTrials.add(highRateKey(id, client.rateSize));
+                Log.w("iDroidCamera", "paired high-rate request rejected; "
+                        + "video alone will be tried on the next connection");
+            }
+        }
         boolean refusal = outcome == RetryOutcome.REJECTED || !pairedFailureNotVideoProof(client);
         return retryAt30(client, fps, refusal);
     }
@@ -1674,17 +1696,32 @@ final class CameraLink implements Closeable {
     }
 
     private void captureStill(Client client) {
+        if (current != client) return;
+        client.deferredStills++;
+        drainStillRequests(client);
+    }
+
+    private void drainStillRequests(Client client) {
         if (current != client || activeClient != client || session == null) return;
-        if (stillReader == null) { client.pendingPreviewShots++; return; }
-        try {
-            CaptureRequest shot = request(CameraDevice.TEMPLATE_STILL_CAPTURE, stillReader.getSurface(), client.fps);
-            session.capture(shot, new CameraCaptureSession.CaptureCallback() {
-                @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest req,
-                                                      CaptureFailure failure) {
-                    if (!paused && !lost) disconnect(client.socket);
-                }
-            }, handler);
-        } catch (CameraAccessException | IllegalStateException e) { lose(); }
+        while (client.deferredStills > 0) {
+            client.deferredStills--;
+            if (stillReader == null) {
+                client.pendingPreviewShots++;
+                continue;
+            }
+            try {
+                CaptureRequest shot = request(CameraDevice.TEMPLATE_STILL_CAPTURE, stillReader.getSurface(), client.fps);
+                session.capture(shot, new CameraCaptureSession.CaptureCallback() {
+                    @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest req,
+                                                          CaptureFailure failure) {
+                        if (!paused && !lost) disconnect(client.socket);
+                    }
+                }, handler);
+            } catch (CameraAccessException | IllegalStateException e) {
+                lose();
+                return;
+            }
+        }
     }
 
     private void setTorch(boolean on) {

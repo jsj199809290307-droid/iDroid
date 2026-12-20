@@ -56,6 +56,7 @@ struct StreamState {
   bool lockInit;
   NSMutableDictionary *properties;
   bool hasStillOutput;
+  uint32_t pendingStills; /* shutter requests awaiting a kind-1 response or a replacement connection */
   bool outputsChanged;
   bool rateBoundary; /* a 30 <-> high-rate crossing needs the connection's reader combination renegotiated */
   bool restartPending; /* a retired pump cannot publish until a complete compatible output set returns */
@@ -542,7 +543,10 @@ static int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
       do {
         n = send(state->control - 1, &shutter, 1, MSG_DONTWAIT);
       } while (n < 0 && errno == EINTR);
-      if (n == 1) err = 0;
+      if (n == 1) {
+        state->pendingStills++;
+        err = 0;
+      }
     }
     pthread_mutex_unlock(&state->lock);
     return err;
@@ -614,6 +618,7 @@ static int stop_stream(CFTypeRef stream) {
   state->torchOnDeadlineNs = 0;
   state->torchStatusValid = false;
   state->hasStillOutput = false;
+  state->pendingStills = 0;
   state->rateBoundary = false;
   state->restartPending = false;
   pthread_mutex_unlock(&state->lock);
@@ -833,8 +838,14 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
         }
         pthread_mutex_unlock(&state->lock);
         [previous release];
-        if (!active || reshape) break;
-        if (discard) continue;
+        if (!active) break;
+        if (kind == 0) {
+          if (reshape) break;
+          if (discard) continue;
+        }
+        // A kind-1 response is still delivered when a continuous transition is
+        // pending. Only the still output is selected below; continuous pools are
+        // never involved in this frame.
         int64_t ts;
         memcpy(&ts, buf, sizeof(ts));
         if (!first) {
@@ -856,6 +867,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
             limits = startupLimits;
           }
         }
+        bool stillDelivered = false;
         for (NSDictionary *output in outputs) {
           BOOL still = [output[@"StillImage"] boolValue];
           if (still != (kind == 1))
@@ -882,6 +894,7 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
                                 (CFTypeRef) @{@"PortType" : (NSString *)port},
                                 kCVAttachmentMode_ShouldPropagate);
           emit(pixel, pts);
+          if (kind == 1) stillDelivered = true;
           if (output == outputs.firstObject)
             count++;
           CVPixelBufferRelease(pixel);
@@ -893,6 +906,12 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
             if (!active) break;
           }
         }
+        if (stillDelivered) {
+          pthread_mutex_lock(&state->lock);
+          if (state->pendingStills) state->pendingStills--;
+          pthread_mutex_unlock(&state->lock);
+        }
+        if (reshape) break;  // the already received still response was delivered first
       }
     }
   }
@@ -1028,6 +1047,16 @@ static int start_stream_at(CFTypeRef stream, uint64_t requiredSession, bool cond
   state->restartPending = false;
   stream_send_fps_locked(state);
   stream_send_shape_locked(state, width, height);
+  // Replay shutter requests whose responses were not received on the retired socket.
+  // Responses already delivered before this restart decremented pendingStills above.
+  const uint8_t shutter = 1;
+  for (uint32_t i = 0; i < state->pendingStills; ++i) {
+    ssize_t n;
+    do {
+      n = send(state->control - 1, &shutter, 1, MSG_DONTWAIT);
+    } while (n < 0 && errno == EINTR);
+    if (n != 1) break;
+  }
   CFRetain(stream);
   pthread_mutex_unlock(&state->lock);
   dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0),
