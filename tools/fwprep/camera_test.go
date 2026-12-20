@@ -225,7 +225,10 @@ func TestCameraUltraWideWithoutPresets(t *testing.T) {
 	device := func(name string, presets bool) map[string]any {
 		multi := map[string]any{}
 		if presets {
-			multi["AVCaptureSessionPresets"] = map[string]any{"Common": map[string]any{}, "Photo": map[string]any{}, "High": map[string]any{}}
+			multi["AVCaptureSessionPresets"] = map[string]any{
+				"Common": map[string]any{}, "Photo": map[string]any{}, "High": map[string]any{},
+				"High60": map[string]any{}, "AVCaptureSessionPreset3840x2160": map[string]any{},
+			}
 		}
 		return map[string]any{"uniqueName": name, "MultiStream": multi}
 	}
@@ -258,6 +261,35 @@ func TestCameraUltraWideWithoutPresets(t *testing.T) {
 		if _, ok := presets["Photo"]; !ok || len(presets) != 3 {
 			t.Fatalf("ultra wide presets = %v", presets)
 		}
+	}
+
+	// The back lens is processed first and rejects 60 fps. Its filtering must not remove
+	// High60 from the following preset-less ultra wide, whose own 1080p60 works.
+	no60, yes60 := false, true
+	three = map[string]cameraLens{
+		"Back Camera": {Width: 4096, Height: 3072, VideoWidth: 3840, VideoHeight: 2160,
+			Video60x720: &no60, Video60x1080: &no60},
+		ultraWideCamera: {Width: 4080, Height: 3060, VideoWidth: 1920, VideoHeight: 1080,
+			Video60x720: &yes60, Video60x1080: &yes60},
+		"Front Camera": lens,
+	}
+	got = build(device("Back Camera", true), device("Back Ultra Wide Camera", false), device("Front Camera", true))
+	var backPresets, ultraPresets map[string]any
+	for _, d := range got {
+		presets := d["MultiStream"].(map[string]any)["AVCaptureSessionPresets"].(map[string]any)
+		switch d["uniqueName"] {
+		case "Back Camera":
+			backPresets = presets
+		case "Back Ultra Wide Camera":
+			ultraPresets = presets
+		}
+	}
+	if _, ok := backPresets["High60"]; ok {
+		t.Fatalf("back camera kept its rejected High60: %v", backPresets["High60"])
+	}
+	high60, ok := ultraPresets["High60"].(map[string]any)
+	if !ok || high60["DeviceFormat"] != "1080p60" {
+		t.Fatalf("ultra wide lost its independent High60: %v", ultraPresets)
 	}
 }
 

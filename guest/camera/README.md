@@ -44,10 +44,12 @@ history; transient camera access or lifecycle failures never do. CameraLink
 streams frames in the announced shape where the camera lists it for YUV, up to
 3840x2160. With software 90/270-degree rotation, UHD is offered only when the
 camera lists a real 2160x3840 YUV source, rather than cropping and enlarging a
-landscape frame. A larger video consumer joining a running preview makes the
-provider discard the old-size frame and reconnect with a new shape handshake;
-smaller data outputs continue to share the current source. The telephoto stream
-takes camera socket mode 9.
+landscape frame. A larger video consumer joining a running preview, or a smaller
+replacement above 30 fps, makes the provider discard the old-size frame and
+reconnect with new rate and shape handshakes; the latter avoids asking for UHD60
+after selecting 1080p60. Additional smaller data outputs and 30 fps shrinkage
+continue to share the current source. The telephoto stream takes camera socket
+mode 9.
 
 Above 30 fps CameraLink asks for the frames unsharpened (`EDGE_MODE` off):
 at 60 fps the HAL sharpens the noise of a single frame into bright rims,

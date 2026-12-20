@@ -20,10 +20,16 @@ bool cameraEncoderStarting(void) { return false; }
 static pthread_mutex_t open_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t open_cv = PTHREAD_COND_INITIALIZER;
 static bool block_open, open_entered, allow_open_return;
+static int injected_open = -1;
 static CFTypeRef conditional_stream;
 static int conditional_result;
 
 int camera_test_open(const char *path, int flags) {
+  if (injected_open >= 0) {
+    int fd = injected_open;
+    injected_open = -1;
+    return fd;
+  }
   if (block_open) {
     pthread_mutex_lock(&open_lock);
     open_entered = true;
@@ -186,6 +192,80 @@ static void test_larger_output_restarts(void) {
     pthread_mutex_unlock(&state.lock);
     assert(previews == 1 && enlarged == 0);
     assert(state.shapeWidth == 1920 && state.shapeHeight == 1080);
+    stream_dispose(stream);
+  }
+}
+
+static void test_smaller_high_rate_output_restarts(void) {
+  @autoreleasepool {
+    memset(&state, 0, sizeof(state));
+    init_stream();
+    CFTypeRef stream = CFSTR("smaller-high-rate-output");
+    state.device = "resize-socket";
+    state.port = CFRetain(CFSTR("PortTypeFront"));
+    state.shapeWidth = 3840;
+    state.shapeHeight = 2160;
+    __block int previews = 0;
+    NSDictionary *uhdConfigs = @{@"PrimaryScaler": configuration(3840, 2160)};
+    NSDictionary *hdConfigs = @{@"PrimaryScaler": configuration(1920, 1080)};
+    FrameHandler preview = ^(CVPixelBufferRef image, CMTime pts) {
+      assert(CVPixelBufferGetWidth(image) == 3840 && CVPixelBufferGetHeight(image) == 2160);
+      if (++previews == 1) {
+        // Replace UHD30 with 1080p60 after the first frame. No old UHD frame may enter
+        // the smaller pool, and the reopened connection must request both new properties.
+        set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)hdConfigs);
+        set(stream, CFSTR("MaximumFrameRate"), (CFTypeRef)@60);
+      }
+    };
+    set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)@{
+        @"PrimaryScaler": @{@"PixelBufferHandler": [[preview copy] autorelease]}});
+    set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)uhdConfigs);
+    set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)@{@"PrimaryScaler": @YES});
+    set(stream, CFSTR("MaximumFrameRate"), (CFTypeRef)@30);
+
+    int sockets[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+    struct FrameSize reopenedSizes[] = {{1920, 1080}, {1920, 1080}};
+    assert(write(sockets[1], reopenedSizes, sizeof(reopenedSizes)) == sizeof(reopenedSizes));
+    assert(!shutdown(sockets[1], SHUT_WR));
+    injected_open = sockets[0];
+
+    FILE *input = tmpfile();
+    assert(input);
+    struct FrameSize sizes[] = {{3840, 2160}, {3840, 2160}};
+    assert(fwrite(sizes, sizeof sizes, 1, input) == 1);
+    size_t length = 3840 * 2160 * 3 / 2;
+    uint8_t *pixels = malloc(length);
+    memset(pixels, 42, length);
+    for (int i = 0; i < 2; ++i) {
+      uint8_t tag = 0;
+      int64_t ts = 1000000000LL + i * 33333333LL;
+      assert(fwrite(&tag, 1, 1, input) == 1);
+      assert(fwrite(&ts, sizeof ts, 1, input) == 1);
+      assert(fwrite(pixels, length, 1, input) == 1);
+    }
+    free(pixels);
+    rewind(input);
+    state.control = dup(fileno(input)) + 1;
+    state.pumping = true;
+    pump(CFRetain(stream), dup(fileno(input)), state.session, CFSTR("PortTypeFront"));
+    fclose(input);
+    pthread_mutex_lock(&state.lock);
+    while (state.pumping || state.shapeWidth != 1920)
+      pthread_cond_wait(&state.done, &state.lock);
+    pthread_mutex_unlock(&state.lock);
+    assert(previews == 1);  // the second UHD frame was discarded before the 1080p pool
+    assert(state.shapeWidth == 1920 && state.shapeHeight == 1080);
+
+    uint8_t handshake[14];
+    assert(read_all(sockets[1], handshake, sizeof(handshake)));
+    close(sockets[1]);
+    uint32_t fps, width, height;
+    memcpy(&fps, handshake + 1, 4);
+    memcpy(&width, handshake + 6, 4);
+    memcpy(&height, handshake + 10, 4);
+    assert(handshake[0] == 2 && fps == 60);
+    assert(handshake[5] == 4 && width == 1920 && height == 1080);
     stream_dispose(stream);
   }
 }
@@ -360,6 +440,7 @@ int main(void) {
     test_dynamic_outputs();
     test_largest_output_shape();
     test_larger_output_restarts();
+    test_smaller_high_rate_output_restarts();
     test_larger_output_before_first_frame();
     test_stopped_resize_does_not_reopen();
     test_stop_after_open_before_publication();

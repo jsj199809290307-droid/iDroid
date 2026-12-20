@@ -557,8 +557,12 @@ static int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
     state->properties[(NSString *)k] = (id)v;
   else
     [state->properties removeObjectForKey:(NSString *)k];
-  if (CFEqual(k, CFSTR("MinimumFrameRate")) || CFEqual(k, CFSTR("MaximumFrameRate")))
+  if (CFEqual(k, CFSTR("MinimumFrameRate")) || CFEqual(k, CFSTR("MaximumFrameRate"))) {
+    // A smaller output may have shared the old source at 30 fps. Re-evaluate its geometry
+    // when the rate changes: the replacement recording mode may need its own reader.
+    state->outputsChanged = true;
     stream_send_fps_locked(state);
+  }
   pthread_mutex_unlock(&state->lock);
   [old release];
   return 0;
@@ -758,17 +762,22 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
           state->outputsChanged = false;
           uint32_t width = 0, height = 0;
           output_shape(outputs, &width, &height);
+          uint64_t oldArea = (uint64_t)state->shapeWidth * state->shapeHeight;
+          uint64_t newArea = (uint64_t)width * height;
+          bool larger = newArea > oldArea;
+          bool smallerHighRate = newArea < oldArea && stream_requested_fps_locked(state) > 30;
           if (!state->shapeWidth) {
             // CameraOutputsTest starts the pump directly; production announces this at start.
             state->shapeWidth = width;
             state->shapeHeight = height;
-          } else if (width && height &&
-                     (uint64_t)width * height >
-                         (uint64_t)state->shapeWidth * state->shapeHeight) {
+          } else if (width && height && (larger || smallerHighRate)) {
             // A larger recording consumer cannot be fed by scaling this connection's frames.
+            // A smaller high-rate consumer also needs its own geometry: keeping a UHD reader
+            // would ask Camera2 for UHD60 after the guest selected 1080p60. At 30 fps, smaller
+            // data outputs continue to share the current source.
             // Fig sets the three output dictionaries separately. Until the startup set is
             // complete, discard rather than upscale; reopen only once start_stream can take
-            // that same complete set. Smaller data outputs share the current source.
+            // that same complete set.
             bool startingStill = false;
             NSArray *complete = stream_outputs(state->properties, &startingStill, true);
             if (complete.count) {
@@ -870,8 +879,8 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
   fprintf(stderr, "camera-provider stopped after %d frames\n", count);
   if (restart) {
     // The old connection is gone and this pump is no longer marked as running. A fresh
-    // connection announces the larger shape before Android opens its new Camera2 session,
-    // so no old-size frame can be delivered into the larger output pool.
+    // connection announces the required shape and rate before Android opens its new Camera2
+    // session, so no old-size frame can be delivered into the replacement output pool.
     // Restart only the session that asked for it. A stop or a newer start after the cleanup
     // above cancels the pending resize instead of reopening a stopped or replaced camera.
     int err = start_stream_at(stream, session, true);
