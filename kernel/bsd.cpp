@@ -282,6 +282,12 @@ Sys open_bridge(int flags, const char* name, uint8_t stream, unsigned decoder = 
       close(fd);
       return Sys::fail(d::err(err));
     }
+    if (stream == 8) {
+      // The encoder plugin sends camera frames to the app over this socket: 12.4 MB per
+      // UHD frame, which a default send buffer would carry in dozens of wakeups.
+      int sndbuf = 4 * 1024 * 1024;
+      setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    }
   } else if (decoder) {
     // A missing decoder reply must not stall the guest's media daemon.
     timeval timeout{4, 0};
@@ -942,6 +948,7 @@ Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
   if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
   if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
   if (!strcmp(host_path, "/dev/idroid-camera-ultrawide-stream")) return open_camera(lflags, 6);
+  if (!strcmp(host_path, "/dev/idroid-camera-telephoto-stream")) return open_camera(lflags, 9);
   if (!strcmp(host_path, "/dev/idroid-haptic")) return open_haptic(lflags);
   if (!strcmp(host_path, "/dev/idroid-mic-pcm")) return open_microphone(dflags, false);
   if (!strcmp(host_path, "/dev/idroid-mic-demand")) return open_microphone(dflags, true);

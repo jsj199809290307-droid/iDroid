@@ -25,6 +25,7 @@ final class DisplayLink {
     private static boolean load() {
         try {
             System.loadLibrary("idroidpanel");
+            CameraYuv.nativePack = true;
             return true;
         } catch (Throwable t) {
             return false;

@@ -68,14 +68,16 @@ final class GuestFiles {
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
         copyCached(c, "assets/gamepad/", new File(root, "System/Library/HIDPlugins/ServiceFilters"));
         appCryptex(c, root, device);
+        shallowFramebuffer(root);
+        timeZone(root, device);
+        registry(c, root);
+        // The camera inventory (camera-capabilities.json) comes before fwprep job: the job's
+        // cache patches take the display zoom factors and the phone's 4K support from it.
+        if (enableCamera) camera(c, root);
         // With the launch daemons of the bootstrap's packages where that setting is on: a
         // boot without it (off, or a safe boot) runs none of them.
         daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root),
                 device == Device.PHONE ? (islandFill ? "yes" : "no") : null);
-        shallowFramebuffer(root);
-        timeZone(root, device);
-        registry(c, root);
-        if (enableCamera) camera(c, root);
         File downloads = SileoDownload.dir(root.getParentFile());
         try {
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
@@ -316,9 +318,12 @@ final class GuestFiles {
             }
             if (lenses.length() == 0) return;
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
-            Process p = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
-                    new File(staging, "ISP.mediacapture").getPath(), inventory.getPath())
-                    .redirectErrorStream(true)
+            ProcessBuilder command = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
+                    new File(staging, "ISP.mediacapture").getPath(), inventory.getPath());
+            // Offer the profile's microphone device only while the guest audio input exists:
+            // a capture session told to record with no input fails to start (AVAudioSession !res).
+            if (!MicLink.available(c)) command.command().add("--no-microphone");
+            Process p = command.redirectErrorStream(true)
                     .redirectOutput(new File(c.getFilesDir(), "fwprep-camera.log")).start();
             if (!BootWait.exited(p, 30)) {
                 p.destroyForcibly();

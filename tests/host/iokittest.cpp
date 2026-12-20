@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "../../kernel/aks.h"
+#include "../../kernel/applejpeg.h"
 #include "../../kernel/battery.h"
 #include "../../kernel/commpage.h"
 #include "../../kernel/gpu.h"
@@ -53,6 +54,15 @@
 namespace idroid {
 
 char g_exe_path[1024] = {};
+
+namespace applejpeg {
+// The JPEG service itself is not under test. Keep it unavailable here, as it is to processes
+// other than cameracaptured, and supply the user-client hook iokit.cpp links against.
+bool available() { return false; }
+int32_t method(uint32_t, const std::string&, std::vector<uint8_t>&) {
+  return static_cast<int32_t>(0xe00002c7);  // kIOReturnUnsupported
+}
+}  // namespace applejpeg
 
 // No thread starts unless a test asks for them: the last body asked for is kept, for a test to
 // run it itself.
