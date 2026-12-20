@@ -141,6 +141,71 @@ static void test_larger_output_restarts(void) {
   }
 }
 
+static void test_larger_output_before_first_frame(void) {
+  @autoreleasepool {
+    memset(&state, 0, sizeof(state));
+    init_stream();
+    CFTypeRef stream = CFSTR("larger-before-first-frame");
+    state.device = "/dev/null";
+    state.port = CFRetain(CFSTR("PortTypeFront"));
+    __block int previews = 0, enlarged = 0;
+    FrameHandler preview = ^(CVPixelBufferRef image, CMTime pts) { previews++; };
+    FrameHandler data = ^(CVPixelBufferRef image, CMTime pts) { enlarged++; };
+    set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)@{
+        @"PrimaryScaler": @{@"PixelBufferHandler": [[preview copy] autorelease]},
+        @"Extra": @{@"PixelBufferHandler": [[data copy] autorelease]}});
+    set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)@{
+        @"PrimaryScaler": configuration(1440, 1080), @"Extra": configuration(1920, 1080)});
+    set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)@{@"PrimaryScaler": @YES, @"Extra": @NO});
+    // The initial handshake announced 1440x1080. Fig enables the larger recording pool
+    // while Android is still opening the camera, before the pump's first output snapshot.
+    state.shapeWidth = 1440;
+    state.shapeHeight = 1080;
+    set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)@{@"PrimaryScaler": @YES, @"Extra": @YES});
+
+    FILE *input = tmpfile();
+    assert(input);
+    struct FrameSize sizes[] = {{1440, 1080}, {1440, 1080}};
+    assert(fwrite(sizes, sizeof sizes, 1, input) == 1);
+    size_t length = 1440 * 1080 * 3 / 2;
+    uint8_t *pixels = malloc(length);
+    memset(pixels, 42, length);
+    uint8_t tag = 0;
+    int64_t ts = 1000000000LL;
+    assert(fwrite(&tag, 1, 1, input) == 1);
+    assert(fwrite(&ts, sizeof ts, 1, input) == 1);
+    assert(fwrite(pixels, length, 1, input) == 1);
+    free(pixels);
+    rewind(input);
+    state.control = dup(fileno(input)) + 1;
+    state.pumping = true;
+    pump(CFRetain(stream), dup(fileno(input)), state.session, CFSTR("PortTypeFront"));
+    fclose(input);
+    pthread_mutex_lock(&state.lock);
+    while (state.pumping)
+      pthread_cond_wait(&state.done, &state.lock);
+    pthread_mutex_unlock(&state.lock);
+    assert(previews == 0 && enlarged == 0);
+    assert(state.shapeWidth == 1920 && state.shapeHeight == 1080);
+    stream_dispose(stream);
+  }
+}
+
+static void test_stopped_resize_does_not_reopen(void) {
+  @autoreleasepool {
+    memset(&state, 0, sizeof(state));
+    init_stream();
+    CFTypeRef stream = CFSTR("stopped-resize");
+    state.device = "/dev/null";
+    state.port = CFRetain(CFSTR("PortTypeFront"));
+    state.session = 42;  // stop_stream advanced it after the old pump's cleanup
+    int err = start_stream_at(stream, 41, true);
+    assert(err == 0);  // cancellation is not a stream failure
+    assert(state.session == 42 && state.control == 0 && state.shapeWidth == 0);
+    stream_dispose(stream);
+  }
+}
+
 static void init_stream(void) {
   assert(!state.lockInit && !state.properties);
   pthread_mutex_init(&state.lock, NULL);
@@ -208,6 +273,8 @@ int main(void) {
   @autoreleasepool {
     test_dynamic_outputs();
     test_larger_output_restarts();
+    test_larger_output_before_first_frame();
+    test_stopped_resize_does_not_reopen();
     test_zero_timestamps();
     test_zero_timestamps();  // A fresh stream starts its own source-frame clock.
     puts("camera timestamps: existing NV12 outputs, zero and nonzero source times, reopen: OK");

@@ -648,6 +648,7 @@ static bool read_all(int fd, void *out, size_t length) {
 struct FrameSize { uint32_t width, height; };
 
 static int start_stream(CFTypeRef stream);
+static int start_stream_at(CFTypeRef stream, uint64_t requiredSession, bool conditional);
 
 static bool supported_size(struct FrameSize size) {
   return size.width >= 2 && size.height >= 2 && !((size.width | size.height) & 1) &&
@@ -740,17 +741,16 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
         pthread_mutex_lock(&state->lock);
         active = (state->session == session && state->control != 0);
         if (active && (!outputs || state->outputsChanged)) {
-          bool hadOutputs = outputs != nil;
           previous = outputs;
           outputs = [stream_outputs(state->properties, &state->hasStillOutput, false) retain];
           state->outputsChanged = false;
           uint32_t width = 0, height = 0;
           output_shape(outputs, &width, &height);
-          if (!hadOutputs && !state->shapeWidth) {
+          if (!state->shapeWidth) {
             // CameraOutputsTest starts the pump directly; production announces this at start.
             state->shapeWidth = width;
             state->shapeHeight = height;
-          } else if (hadOutputs && width && height &&
+          } else if (width && height &&
                      (uint64_t)width * height >
                          (uint64_t)state->shapeWidth * state->shapeHeight) {
             // A larger recording consumer cannot be fed by scaling this connection's frames.
@@ -860,14 +860,20 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
     // The old connection is gone and this pump is no longer marked as running. A fresh
     // connection announces the larger shape before Android opens its new Camera2 session,
     // so no old-size frame can be delivered into the larger output pool.
-    int err = start_stream(stream);
+    // Restart only the session that asked for it. A stop or a newer start after the cleanup
+    // above cancels the pending resize instead of reopening a stopped or replaced camera.
+    int err = start_stream_at(stream, session, true);
     if (err) fprintf(stderr, "camera-provider output resize restart failed: %d\n", err);
   }
   CFRelease(stream);
 }
-static int start_stream(CFTypeRef stream) {
+static int start_stream_at(CFTypeRef stream, uint64_t requiredSession, bool conditional) {
   struct StreamState *state = CMBaseObjectGetDerivedStorage(stream);
   pthread_mutex_lock(&state->lock);
+  if (conditional && state->session != requiredSession) {
+    pthread_mutex_unlock(&state->lock);
+    return 0;  // stopped or superseded while the old pump was being retired
+  }
   if (state->control) {
     pthread_mutex_unlock(&state->lock);
     return 0;
@@ -893,7 +899,7 @@ static int start_stream(CFTypeRef stream) {
   output_shape(startingOutputs, &width, &height);
   CFStringRef port = state->port;
   const char *device = state->device;
-  uint64_t expectedSession = state->session;
+  uint64_t expectedSession = conditional ? requiredSession : state->session;
   pthread_mutex_unlock(&state->lock);
 
   int fd = open(device, O_RDWR | O_CLOEXEC);
@@ -940,6 +946,10 @@ static int start_stream(CFTypeRef stream) {
                    pump(stream, fd, session, port);
                  });
   return 0;
+}
+
+static int start_stream(CFTypeRef stream) {
+  return start_stream_at(stream, 0, false);
 }
 
 static void stream_dispose(CFTypeRef o) {

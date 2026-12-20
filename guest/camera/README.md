@@ -18,17 +18,23 @@ stall of the guest's pump costs no frame at 60 fps.
 
 ## 60 fps streams
 
-The profile has 720p60 and 1080p60 device formats only where the lens inventory
-proves both a Camera2 AE range ending at 60 fps and a YUV output whose frame
-duration allows it (`video60Width`/`video60Height`). Otherwise the firmware's
-High60 presets are omitted rather than silently recording at 30 fps. The stream
-tells the app what it asked for on the camera socket: 0x02 with a little-endian
-32-bit frame rate (at start and whenever MinimumFrameRate or MaximumFrameRate
-is set), 0x04 with the width and height of its video consumer's buffer pool
-(the viewfinder's where there is none), and 0x03 with the counts of frames
-read, given to the capture graph and left without a pixel buffer. CameraLink
-chooses a supported AE range ending at the requested rate, preferring a fixed
-range, and rebuilds at 30 fps if Camera2 rejects a high-rate session. It streams
+The profile has 720p60 and 1080p60 device formats where the lens inventory offers
+them (`video60Width`/`video60Height`). Conclusive Camera2 AE/high-speed ranges
+and a 60 fps-capable frame duration, or a previously measured good stream, make
+`video60Confirmed` true. Incomplete metadata can only authorize a provisional
+trial: the Xiaomi 14 Pro reports 33.3 ms and 30 fps although its 1080p60 stream
+works. Rejection or sustained underdelivery is persisted per camera id and size,
+so the next inventory omits that combination. High60 presets are omitted where
+there is no offered 60 fps format. The stream tells the app what it asked for on
+the camera socket: 0x02 with a little-endian 32-bit frame rate (at start and
+whenever MinimumFrameRate or MaximumFrameRate is set), 0x04 with the width and
+height of its video consumer's buffer pool (the viewfinder's where there is
+none), and 0x03 with the counts of frames read, given to the capture graph and
+left without a pixel buffer. CameraLink chooses a supported AE range ending at
+the requested rate, preferring a fixed range, and rebuilds at 30 fps if Camera2
+rejects a high-rate session. Its underdelivery measurement starts with each
+configured high-rate session's first completed frame and is discarded if that
+session is replaced. It streams
 frames in the announced shape where the camera lists it for YUV, up to
 3840x2160. A larger video consumer joining a running preview makes the provider
 discard the old-size frame and reconnect with a new shape handshake; smaller
