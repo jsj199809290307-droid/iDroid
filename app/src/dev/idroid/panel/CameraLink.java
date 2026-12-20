@@ -130,6 +130,7 @@ final class CameraLink implements Closeable {
     private ImageReader reader;
     private ImageReader stillReader;
     private CameraCaptureSession session;
+    private CameraCaptureSession.CaptureCallback activeCaptureCallback;
     private Integer cameraRotation;
     /** CONTROL_ZOOM_RATIO for every request of the open camera, or null for none. */
     private Float zoomRatio;
@@ -163,14 +164,18 @@ final class CameraLink implements Closeable {
                     try { peer.close(); } catch (IOException ignored) {}
                     break;
                 }
-                new Thread(() -> handleClient(peer), "camera-peer").start();
+                // Assign acceptance order here, in the single accept loop: independently
+                // scheduled workers must not negotiate a newer peer into the older slot.
+                long order;
+                synchronized (this) { order = ++nextClientOrder; }
+                new Thread(() -> handleClient(peer, order), "camera-peer").start();
             } catch (IOException e) {
                 if (!closed) Log.w("iDroidCamera", "Capture listener closed", e);
             }
         }
     }
 
-    private void handleClient(LocalSocket peer) {
+    private void handleClient(LocalSocket peer, long order) {
         Client client = null;
         try (LocalSocket socket = peer) {
             if (socket.getPeerCredentials().getUid() != android.os.Process.myUid()) return;
@@ -194,8 +199,6 @@ final class CameraLink implements Closeable {
             }
             // 9: the back camera at its telephoto zoom ratio, the telephoto stream.
             if (mode != 5 && mode != 6 && mode != 7 && mode != 9) return;
-            final long order;
-            synchronized (this) { order = ++nextClientOrder; }
             // The guest announces the stream's frame rate and output shape right after opening
             // the device. An older provider sends nothing here: wait briefly and keep Android's
             // defaults.
@@ -327,17 +330,24 @@ final class CameraLink implements Closeable {
         }
     }
 
+    private String highRateSource(Client client) {
+        String id = camera != null ? camera.getId() : client.sentCameraId;
+        if (id == null) return null;
+        // A logical camera can serve both the 1x and ultrawide sources at different zoom
+        // ratios. Their capability history must not share one key.
+        return id + (client.front ? "#front" : client.wide ? "#ultra" : client.tele ? "#tele" : "#back");
+    }
+
     private void recordHighRateRejection(Client client, int fps) {
         // A raw 120 fps probe says nothing about the 60 fps formats this profile advertises.
         if (fps != 60) return;
-        String id = camera != null ? camera.getId() : client.sentCameraId;
-        rejectHighRate(activity, id, client.rateSize);
+        rejectHighRate(activity, highRateSource(client), client.rateSize);
     }
 
-    /** Camera handler only. One shared high-rate rejection path, including initial setup. */
-    private boolean retryAt30(Client client, int fps) {
+    /** Camera handler only. Only a configuration-specific refusal updates capability history. */
+    private boolean retryAt30(Client client, int fps, boolean refusal) {
         if (fps <= 30 || current != client || activeClient != client || closed || paused) return false;
-        recordHighRateRejection(client, fps);
+        if (refusal) recordHighRateRejection(client, fps);
         Log.w("iDroidCamera", "Camera2 rejected " + fps + " fps; retrying at 30");
         if (session != null) {
             session.close();
@@ -377,7 +387,7 @@ final class CameraLink implements Closeable {
             configureSession(client);
         } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.w("iDroidCamera", "Cannot change frame rate", e);
-            if (!retryAt30(client, fps)) lose();
+            if (!retryAt30(client, fps, e instanceof IllegalArgumentException)) lose();
         }
     }
 
@@ -559,12 +569,15 @@ final class CameraLink implements Closeable {
     // make a provisional trial: the Xiaomi 14 Pro lists 33.3 ms and 30 fps ranges although its
     // 1080p60 stream works. A rejection or measured underdelivery is persisted per camera id and
     // size, so that combination is not offered by the next inventory/profile preparation.
+    private static boolean video60Eligible(Context context, String id, CameraCharacteristics info,
+                                           Size[] sizes, Size size) {
+        return recordingSizeAt(info, sizes, size, 34000000L)
+                && !highRateSetContains(context, HIGH_RATE_REJECTED, id, size);
+    }
+
     private static Size video60Size(Context context, String id, CameraCharacteristics info, Size[] sizes) {
-        for (Size size : new Size[]{new Size(1920, 1080), new Size(1280, 720)}) {
-            if (!recordingSizeAt(info, sizes, size, 34000000L)) continue;
-            if (highRateSetContains(context, HIGH_RATE_REJECTED, id, size)) continue;
-            return size;
-        }
+        for (Size size : new Size[]{new Size(1920, 1080), new Size(1280, 720)})
+            if (video60Eligible(context, id, info, sizes, size)) return size;
         return null;
     }
 
@@ -624,7 +637,7 @@ final class CameraLink implements Closeable {
     // confirmation. A later good session clears that suspicion.
     private void noteHighRateUnderdelivery(Client client, int fps) {
         if (fps != 60) return;
-        String id = camera != null ? camera.getId() : client.sentCameraId;
+        String id = highRateSource(client);
         if (id == null || client.rateSize == null) return;
         SharedPreferences prefs = activity.getSharedPreferences("panel", Context.MODE_PRIVATE);
         if (highRateSetContains(activity, HIGH_RATE_SLOW, id, client.rateSize)) {
@@ -680,6 +693,9 @@ final class CameraLink implements Closeable {
             lens.put("video60Width", sixty.getWidth()).put("video60Height", sixty.getHeight());
             lens.put("video60Confirmed", highRateConfirmed(context, id, info, sixty));
         }
+        // Independent eligibility, not a maximum that would recreate a rejected smaller mode.
+        lens.put("video60_720", video60Eligible(context, id, info, sizes, new Size(1280, 720)));
+        lens.put("video60_1080", video60Eligible(context, id, info, sizes, new Size(1920, 1080)));
     }
 
     private static boolean constrainedMemory(Context context) {
@@ -969,7 +985,7 @@ final class CameraLink implements Closeable {
             // rather than taken from the wide lens.
             JSONObject wide = new JSONObject();
             wide.put("width", still.getWidth()).put("height", still.getHeight());
-            putStreamSizes(context, wide, cameras.wide.id, info, cameras.wide.sizes);
+            putStreamSizes(context, wide, cameras.wide.id + "#ultra", info, cameras.wide.sizes);
             if (focal != null && focal.length > 0) wide.put("FocalLength", focal[0] * zoom);
             wide.put("DisplayZoom", zoom);
             CameraCharacteristics ultra = widestPhysical(manager, info);
@@ -1000,7 +1016,7 @@ final class CameraLink implements Closeable {
         Size still = source.still;
         JSONObject lens = new JSONObject();
         lens.put("width", still.getWidth()).put("height", still.getHeight());
-        putStreamSizes(context, lens, source.id, info, source.sizes);
+        putStreamSizes(context, lens, source.id + (back ? "#back" : "#front"), info, source.sizes);
         float[] focal = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
         float[] apertures = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
         SizeF physical = info.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
@@ -1182,7 +1198,7 @@ final class CameraLink implements Closeable {
         if (still == null) return null;
         JSONObject lens = new JSONObject();
         lens.put("width", still.getWidth()).put("height", still.getHeight());
-        putStreamSizes(context, lens, id, info, sizes);
+        putStreamSizes(context, lens, id + "#tele", info, sizes);
         float[] focal = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
         float[] apertures = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES);
         SizeF physical = info.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
@@ -1271,7 +1287,7 @@ final class CameraLink implements Closeable {
             catch (IllegalArgumentException e) {
                 // A synchronous high-rate rejection gets the same 30 fps retry as a later
                 // rate change; only an ordinary paired-stream failure drops the still reader.
-                if (!retryAt30(client, client.fps)) retryPreviewOnly(client);
+                if (!retryAt30(client, client.fps, true)) retryPreviewOnly(client);
             }
         } catch (IOException | CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.w("iDroidCamera", "Preview configuration failed", e);
@@ -1304,7 +1320,8 @@ final class CameraLink implements Closeable {
         }
         if (!client.rateConfirmed) {
             client.rateConfirmed = true;
-            if (camera != null) confirmHighRate(activity, camera.getId(), client.rateSize);
+            String id = highRateSource(client);
+            if (id != null) confirmHighRate(activity, id, client.rateSize);
         }
         client.rateWindowFrames = 0;
         client.rateWindowStart = timestamp;
@@ -1318,7 +1335,7 @@ final class CameraLink implements Closeable {
         final Range<Integer> rateRange = fps > 30 ? supportedFpsRange(sourceInfo, fps) : null;
         if (fps > 30 && rateRange == null) {
             // The guest or an old profile can still ask for a rate this camera cannot do.
-            if (!retryAt30(client, fps))
+            if (!retryAt30(client, fps, true))
                 throw new IllegalArgumentException("No supported AE range for " + fps + " fps");
             return;
         }
@@ -1381,17 +1398,18 @@ final class CameraLink implements Closeable {
                                     timestamp != null ? timestamp : SystemClock.elapsedRealtimeNanos());
                         }
                     } : null;
-                    configured.setRepeatingRequest(preview, sharpening, handler);
+                    activeCaptureCallback = sharpening;
+                    configured.setRepeatingRequest(preview, activeCaptureCallback, handler);
                     TorchLink.cameraStreaming(camera.getId(), torch);
                 } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
-                    if (!retryAt30(client, fps)) lose();
+                    if (!retryAt30(client, fps, e instanceof IllegalArgumentException)) lose();
                 }
                 catch (IOException e) { disconnect(client.socket); }
             }
             @Override public void onConfigureFailed(CameraCaptureSession failed) {
                 if (opened != generation || current != client || closed || paused) return;
                 if (fps > 30 && client.fps == fps) {
-                    if (!retryAt30(client, fps)) lose();
+                    if (!retryAt30(client, fps, true)) lose();
                     return;
                 }
                 try { retryPreviewOnly(client); }
@@ -1541,7 +1559,9 @@ final class CameraLink implements Closeable {
                     session.setRepeatingRequest(
                             request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface(),
                                     activeClient != null ? activeClient.fps : 30),
-                            null, handler);
+                            // Replacing the request for the torch must not drop this
+                            // configuration's capture callbacks and rate monitoring.
+                            activeCaptureCallback, handler);
                 } catch (CameraAccessException | IllegalStateException e) {
                     releaseCamera();  // or the reopening would undo a later request
                     lose();
@@ -1575,6 +1595,7 @@ final class CameraLink implements Closeable {
         torchOn = false;
         TorchLink.cameraClosed(torch);
         if (session != null) { session.close(); session = null; }
+        activeCaptureCallback = null;
         if (camera != null) { camera.close(); camera = null; }
         sourceInfo = null;
         if (reader != null) { reader.close(); reader = null; }

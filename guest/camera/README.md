@@ -23,8 +23,11 @@ them (`video60Width`/`video60Height`). Conclusive Camera2 AE/high-speed ranges
 and a 60 fps-capable frame duration, or a previously measured good stream, make
 `video60Confirmed` true. Incomplete metadata can only authorize a provisional
 trial: the Xiaomi 14 Pro reports 33.3 ms and 30 fps although its 1080p60 stream
-works. Rejection or sustained underdelivery is persisted per camera id and size,
-so the next inventory omits that combination. High60 presets are omitted where
+works. Rejection or sustained underdelivery is persisted per camera id, lens
+selection (back/front/ultra wide/telephoto) and actual negotiated size, so the
+next inventory omits only that combination. `video60_720` and `video60_1080`
+carry independent eligibility; the older maximum dimensions remain for legacy
+inventories. High60 presets are omitted where
 there is no offered 60 fps format. The stream tells the app what it asked for on
 the camera socket: 0x02 with a little-endian 32-bit frame rate (at start and
 whenever MinimumFrameRate or MaximumFrameRate is set), 0x04 with the width and

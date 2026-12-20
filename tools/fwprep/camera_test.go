@@ -709,4 +709,23 @@ func TestCameraVideoFormatsFromContinuousSize(t *testing.T) {
 	if _, ok := sixty720["1080p60"]; ok {
 		t.Error("720p60-only capability advertises 1080p60")
 	}
+
+	// A rejected 720p60 mode must stay out even while 1080p60 remains eligible.
+	boolPtr := func(v bool) *bool { return &v }
+	independent := formatsFor(cameraLens{Width: 4096, Height: 3072, VideoWidth: 3840, VideoHeight: 2160,
+		Video60Width: 1920, Video60Height: 1080, Video60x720: boolPtr(false), Video60x1080: boolPtr(true)})
+	if _, ok := independent["720p60"]; ok {
+		t.Error("independent eligibility recreates rejected 720p60 from the 1080p60 maximum")
+	}
+	if _, ok := independent["1080p60"]; !ok {
+		t.Error("independent eligibility loses the working 1080p60")
+	}
+	var decodedIndependent cameraLens
+	if err := json.Unmarshal([]byte(`{"video60_720":false,"video60_1080":true}`), &decodedIndependent); err != nil {
+		t.Fatal(err)
+	}
+	if decodedIndependent.Video60x720 == nil || *decodedIndependent.Video60x720 ||
+		decodedIndependent.Video60x1080 == nil || !*decodedIndependent.Video60x1080 {
+		t.Fatalf("independent 60 fps flags did not decode: %+v", decodedIndependent)
+	}
 }

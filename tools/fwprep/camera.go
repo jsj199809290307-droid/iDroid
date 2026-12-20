@@ -15,9 +15,11 @@ import (
 
 type cameraLens struct {
 	Width, Height                       int
-	VideoWidth, VideoHeight             int // the continuous stream's size, where the inventory says it
-	Video60Width                        int `json:"video60Width"` // the largest standard size Camera2 can stream at 60 fps
-	Video60Height                       int `json:"video60Height"`
+	VideoWidth, VideoHeight             int   // the continuous stream's size, where the inventory says it
+	Video60Width                        int   `json:"video60Width"` // legacy: the largest standard size Camera2 can stream at 60 fps
+	Video60Height                       int   `json:"video60Height"`
+	Video60x720                         *bool `json:"video60_720"` // independent eligibility where the inventory provides it
+	Video60x1080                        *bool `json:"video60_1080"`
 	PixelSize, FocalLength, LensFNumber *float64
 	HasAutoFocus                        *bool
 }
@@ -314,10 +316,18 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens, keepMic
 		formats := map[string]any{"Common": map[string]any{}, "12MP": still}
 		highestVideo := "12MP"
 		highestSixty := ""
+		allow720 := lens.Video60Width >= 1280 && lens.Video60Height >= 720
+		allow1080 := lens.Video60Width >= 1920 && lens.Video60Height >= 1080
+		if lens.Video60x720 != nil || lens.Video60x1080 != nil {
+			// New inventories carry each size's own eligibility. The older maximum form
+			// remains supported, but cannot recreate a mode rejected on its own.
+			allow720 = lens.Video60x720 != nil && *lens.Video60x720
+			allow1080 = lens.Video60x1080 != nil && *lens.Video60x1080
+		}
 		if vw >= 1280 && vh >= 720 {
 			highestVideo = "720p30"
 			formats["720p30"] = newFormat(1280, 720, 30)
-			if lens.Video60Width >= 1280 && lens.Video60Height >= 720 {
+			if allow720 {
 				highestSixty = "720p60"
 				formats["720p60"] = newFormat(1280, 720, 60)
 			}
@@ -325,7 +335,7 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens, keepMic
 		if vw >= 1920 && vh >= 1080 {
 			highestVideo = "1080p30"
 			formats["1080p30"] = newFormat(1920, 1080, 30)
-			if lens.Video60Width >= 1920 && lens.Video60Height >= 1080 {
+			if allow1080 {
 				highestSixty = "1080p60"
 				formats["1080p60"] = newFormat(1920, 1080, 60)
 			}
