@@ -1,0 +1,5 @@
+12-20 15:24:47.215 I/iDroidCamera(26823): TEMP capabilityLens=tele sourceId=4 zoom=1.1287676
+12-20 15:24:47.215 I/iDroidCamera(26823): TEMP configureSession fps=60 still=true fault=paired_fail
+12-20 15:24:47.216 W/iDroidCamera(26823): paired Camera2 outputs rejected; trying video alone at 60 fps
+12-20 15:24:47.216 I/iDroidCamera(26823): TEMP configureSession fps=60 still=false fault=paired_fail
+12-20 15:24:47.278 I/iDroidCamera(26823): Camera2 4 preview 1920x1080 still 1920x1080 copy rotation 0 zoom 1.1287676 fps 60 asked 1920x1080

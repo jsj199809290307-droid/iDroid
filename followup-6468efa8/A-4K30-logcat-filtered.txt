@@ -1,0 +1,13 @@
+12-20 15:16:22.668 I/iDroidEncoder(10816): c2.qti.avc.encoder ready 3840x2160 30 fps 74649600 bit/s 1s key, color 0/0/0/0, profile 0, entropy 0
+12-20 15:16:22.692 I/iDroidEncoder(10816): c2.qti.avc.encoder encoded 0 frames
+12-20 15:16:22.769 I/iDroidCamera(10816): provider: 300 frames in, 299 given to the capture graph, no buffer for 0
+12-20 15:16:22.986 I/iDroidEncoder(10816): c2.qti.avc.encoder ready 3840x2160 30 fps 45006240 bit/s 1s key, color 1/1/1/0, profile 3, entropy 2
+12-20 15:16:24.787 I/iDroidCamera(10816): provider: 360 frames in, 356 given to the capture graph, no buffer for 3
+12-20 15:16:26.771 I/iDroidCamera(10816): provider: 420 frames in, 416 given to the capture graph, no buffer for 3
+12-20 15:16:28.764 I/iDroidCamera(10816): provider: 480 frames in, 476 given to the capture graph, no buffer for 3
+12-20 15:16:30.765 I/iDroidCamera(10816): provider: 540 frames in, 536 given to the capture graph, no buffer for 3
+12-20 15:16:32.767 I/iDroidCamera(10816): provider: 600 frames in, 596 given to the capture graph, no buffer for 3
+12-20 15:16:34.763 I/iDroidCamera(10816): provider: 660 frames in, 656 given to the capture graph, no buffer for 3
+12-20 15:16:35.915 I/iDroidEncoder(10816): c2.qti.avc.encoder encoded 399 frames
+12-20 15:16:36.776 I/iDroidCamera(10816): provider: 720 frames in, 716 given to the capture graph, no buffer for 3
+12-20 15:16:38.760 I/iDroidCamera(10816): provider: 780 frames in, 776 given to the capture graph, no buffer for 3

@@ -1,0 +1,38 @@
+12-20 15:15:22.343 I/iDroidCamera(10816): provider: 600 frames in, 599 given to the capture graph, no buffer for 0
+12-20 15:15:22.976 I/iDroidCamera(10816): frames 59, dropped 0: packed in 646 us (max 4187), written in 1134 us (max 5554)
+12-20 15:15:23.004 I/iDroidEncoder(10816): c2.qti.avc.encoder ready 1920x1080 30 fps 18662400 bit/s 1s key, color 0/0/0/0, profile 0, entropy 0
+12-20 15:15:23.009 I/iDroidEncoder(10816): c2.qti.avc.encoder encoded 0 frames
+12-20 15:15:23.195 I/iDroidEncoder(10816): c2.qti.avc.encoder ready 1920x1080 60 fps 23328000 bit/s 1s key, color 1/1/1/0, profile 3, entropy 2
+12-20 15:15:23.380 I/iDroidCamera(10816): provider: 660 frames in, 636 given to the capture graph, no buffer for 23
+12-20 15:15:23.977 I/iDroidCamera(10816): frames 60, dropped 0: packed in 501 us (max 2918), written in 1290 us (max 7165)
+12-20 15:15:24.379 I/iDroidCamera(10816): provider: 720 frames in, 696 given to the capture graph, no buffer for 23
+12-20 15:15:24.977 I/iDroidCamera(10816): frames 57, dropped 0: packed in 480 us (max 2143), written in 1072 us (max 6260)
+12-20 15:15:25.413 I/iDroidCamera(10816): provider: 780 frames in, 756 given to the capture graph, no buffer for 23
+12-20 15:15:25.994 I/iDroidCamera(10816): frames 59, dropped 0: packed in 527 us (max 3273), written in 1029 us (max 5761)
+12-20 15:15:26.431 I/iDroidCamera(10816): provider: 840 frames in, 816 given to the capture graph, no buffer for 23
+12-20 15:15:27.022 I/iDroidCamera(10816): frames 61, dropped 0: packed in 458 us (max 1719), written in 1045 us (max 4328)
+12-20 15:15:27.474 I/iDroidCamera(10816): provider: 900 frames in, 876 given to the capture graph, no buffer for 23
+12-20 15:15:28.025 I/iDroidCamera(10816): frames 58, dropped 0: packed in 499 us (max 1704), written in 857 us (max 2157)
+12-20 15:15:28.503 I/iDroidCamera(10816): provider: 960 frames in, 936 given to the capture graph, no buffer for 23
+12-20 15:15:29.036 I/iDroidCamera(10816): frames 60, dropped 0: packed in 410 us (max 1954), written in 1115 us (max 5258)
+12-20 15:15:29.494 I/iDroidCamera(10816): provider: 1020 frames in, 996 given to the capture graph, no buffer for 23
+12-20 15:15:30.044 I/iDroidCamera(10816): frames 58, dropped 0: packed in 545 us (max 2763), written in 1145 us (max 5824)
+12-20 15:15:30.554 I/iDroidCamera(10816): provider: 1080 frames in, 1056 given to the capture graph, no buffer for 23
+12-20 15:15:31.065 I/iDroidCamera(10816): frames 59, dropped 0: packed in 544 us (max 2952), written in 1151 us (max 9895)
+12-20 15:15:31.588 I/iDroidCamera(10816): provider: 1140 frames in, 1116 given to the capture graph, no buffer for 23
+12-20 15:15:32.082 I/iDroidCamera(10816): frames 59, dropped 0: packed in 604 us (max 3421), written in 1144 us (max 4649)
+12-20 15:15:32.681 I/iDroidCamera(10816): provider: 1200 frames in, 1176 given to the capture graph, no buffer for 23
+12-20 15:15:33.089 I/iDroidCamera(10816): frames 56, dropped 0: packed in 838 us (max 4840), written in 1547 us (max 13249)
+12-20 15:15:33.826 I/iDroidCamera(10816): provider: 1260 frames in, 1236 given to the capture graph, no buffer for 23
+12-20 15:15:34.097 I/iDroidCamera(10816): frames 53, dropped 0: packed in 851 us (max 3390), written in 1366 us (max 6351)
+12-20 15:15:34.844 I/iDroidCamera(10816): provider: 1320 frames in, 1296 given to the capture graph, no buffer for 23
+12-20 15:15:35.106 I/iDroidCamera(10816): frames 58, dropped 0: packed in 680 us (max 8532), written in 1075 us (max 5096)
+12-20 15:15:35.894 I/iDroidCamera(10816): provider: 1380 frames in, 1356 given to the capture graph, no buffer for 23
+12-20 15:15:35.972 I/iDroidEncoder(10816): c2.qti.avc.encoder encoded 749 frames
+12-20 15:15:36.139 I/iDroidCamera(10816): frames 60, dropped 0: packed in 766 us (max 4934), written in 1356 us (max 4082)
+12-20 15:15:36.952 I/iDroidCamera(10816): provider: 1440 frames in, 1416 given to the capture graph, no buffer for 23
+12-20 15:15:37.157 I/iDroidCamera(10816): frames 58, dropped 0: packed in 682 us (max 4415), written in 1101 us (max 4147)
+12-20 15:15:38.020 I/iDroidCamera(10816): provider: 1500 frames in, 1476 given to the capture graph, no buffer for 23
+12-20 15:15:38.166 I/iDroidCamera(10816): frames 56, dropped 0: packed in 712 us (max 4806), written in 1258 us (max 5379)
+12-20 15:15:39.071 I/iDroidCamera(10816): provider: 1560 frames in, 1536 given to the capture graph, no buffer for 23
+12-20 15:15:39.171 I/iDroidCamera(10816): frames 55, dropped 0: packed in 809 us (max 9676), written in 990 us (max 4551)

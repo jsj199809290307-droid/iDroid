@@ -1,0 +1,30 @@
+12-20 15:26:39.959 I/iDroidEncoder( 1327): TEMP encoder acquired active=1 codec=c2.qti.avc.encoder
+12-20 15:26:40.081 I/iDroidEncoder( 1327): c2.qti.avc.encoder ready 1920x1080 30 fps 18662400 bit/s 1s key, color 0/0/0/0, profile 0, entropy 0
+12-20 15:26:40.086 I/iDroidEncoder( 1327): c2.qti.avc.encoder encoded 0 frames
+12-20 15:26:40.088 I/iDroidEncoder( 1327): TEMP encoder released active=0
+12-20 15:26:40.088 I/iDroidEncoder( 1327): TEMP encoder EOF sent
+12-20 15:26:40.232 I/iDroidEncoder( 1327): TEMP encoder acquired active=1 codec=c2.qti.avc.encoder
+12-20 15:26:40.306 I/iDroidEncoder( 1327): c2.qti.avc.encoder ready 1920x1080 30 fps 15303168 bit/s 1s key, color 1/1/1/0, profile 3, entropy 2
+12-20 15:26:43.684 I/iDroidEncoder( 1327): c2.qti.avc.encoder encoded 116 frames
+12-20 15:26:43.686 I/iDroidEncoder( 1327): TEMP encoder released active=0
+12-20 15:26:43.686 I/iDroidEncoder( 1327): TEMP encoder EOF sent
+12-20 15:26:47.969 I/iDroidEncoder( 1327): TEMP encoder acquired active=1 codec=c2.qti.avc.encoder
+12-20 15:26:48.046 I/iDroidEncoder( 1327): c2.qti.avc.encoder ready 1920x1080 30 fps 18662400 bit/s 1s key, color 0/0/0/0, profile 0, entropy 0
+12-20 15:26:48.049 I/iDroidEncoder( 1327): c2.qti.avc.encoder encoded 0 frames
+12-20 15:26:48.053 I/iDroidEncoder( 1327): TEMP encoder released active=0
+12-20 15:26:48.053 I/iDroidEncoder( 1327): TEMP encoder EOF sent
+12-20 15:26:48.157 I/iDroidEncoder( 1327): TEMP encoder acquired active=1 codec=c2.qti.avc.encoder
+12-20 15:26:48.231 I/iDroidEncoder( 1327): c2.qti.avc.encoder ready 1920x1080 30 fps 15303168 bit/s 1s key, color 1/1/1/0, profile 3, entropy 2
+12-20 15:26:52.093 I/iDroidEncoder( 1327): c2.qti.avc.encoder encoded 124 frames
+12-20 15:26:52.096 I/iDroidEncoder( 1327): TEMP encoder released active=0
+12-20 15:26:52.096 I/iDroidEncoder( 1327): TEMP encoder EOF sent
+12-20 15:26:56.352 I/iDroidEncoder( 1327): TEMP encoder acquired active=1 codec=c2.qti.avc.encoder
+12-20 15:26:56.421 I/iDroidEncoder( 1327): c2.qti.avc.encoder ready 1920x1080 30 fps 18662400 bit/s 1s key, color 0/0/0/0, profile 0, entropy 0
+12-20 15:26:56.423 I/iDroidEncoder( 1327): c2.qti.avc.encoder encoded 0 frames
+12-20 15:26:56.427 I/iDroidEncoder( 1327): TEMP encoder released active=0
+12-20 15:26:56.427 I/iDroidEncoder( 1327): TEMP encoder EOF sent
+12-20 15:26:56.575 I/iDroidEncoder( 1327): TEMP encoder acquired active=1 codec=c2.qti.avc.encoder
+12-20 15:26:56.617 I/iDroidEncoder( 1327): c2.qti.avc.encoder ready 1920x1080 30 fps 15303168 bit/s 1s key, color 1/1/1/0, profile 3, entropy 2
+12-20 15:27:00.507 I/iDroidEncoder( 1327): c2.qti.avc.encoder encoded 124 frames
+12-20 15:27:00.509 I/iDroidEncoder( 1327): TEMP encoder released active=0
+12-20 15:27:00.509 I/iDroidEncoder( 1327): TEMP encoder EOF sent

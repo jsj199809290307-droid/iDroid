@@ -1,0 +1,2 @@
+12-20 15:24:10.748 I/iDroidCamera(26823): TEMP capabilityLens=back sourceId=0 zoom=null
+12-20 15:24:10.834 I/iDroidCamera(26823): Camera2 0 preview 1920x1080 still 4096x3072 copy rotation 0 fps 60 asked 1920x1080

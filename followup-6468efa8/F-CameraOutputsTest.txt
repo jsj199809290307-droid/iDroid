@@ -1,0 +1,12 @@
+ikernel: cpu_topo: 8 CPUs (6 P, 2 E)
+ikernel: 42 cache words applied (/data/user/0/dev.idroid.panel.own/files/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/idroid-cpu)
+ikernel: 7 cache words applied (/data/user/0/dev.idroid.panel.own/files/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/idroid-always)
+ikernel: 7 cache words applied (/data/user/0/dev.idroid.panel.own/files/root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/idroid-cpu-apps)
+camera-provider stopped after 4 frames
+camera-provider stopped after 1 frames
+camera-provider stopped after 0 frames
+camera-provider stopped after 0 frames
+camera-provider stopped after 0 frames
+camera-provider stopped after 3 frames
+camera-provider stopped after 3 frames
+camera timestamps: existing NV12 outputs, zero and nonzero source times, reopen: OK

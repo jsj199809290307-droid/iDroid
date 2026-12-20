@@ -1,0 +1,15 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <set name="camera_high_rate_slow" />
+    <string name="telephoto_ids">4</string>
+    <string name="telephoto_rejected"></string>
+    <boolean name="location-asked" value="true" />
+    <set name="camera_high_rate_confirmed">
+        <string>0#ultra@1920x1080</string>
+        <string>0#back@1920x1080</string>
+        <string>1@1920x1080</string>
+    </set>
+    <boolean name="camera_has_ultra_wide" value="true" />
+    <set name="camera_high_rate_rejected" />
+    <boolean name="guestMicrophone" value="true" />
+</map>

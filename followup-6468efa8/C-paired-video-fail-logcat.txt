@@ -1,0 +1,8 @@
+12-20 15:25:07.198 I/iDroidCamera(26823): TEMP capabilityLens=front sourceId=1 zoom=null
+12-20 15:25:07.199 I/iDroidCamera(26823): TEMP configureSession fps=60 still=true fault=paired_fail,video_fail
+12-20 15:25:07.199 W/iDroidCamera(26823): paired Camera2 outputs rejected; trying video alone at 60 fps
+12-20 15:25:07.199 I/iDroidCamera(26823): TEMP configureSession fps=60 still=false fault=paired_fail,video_fail
+12-20 15:25:07.199 W/iDroidCamera(26823): 60 fps rejected for 1#front@1920x1080; the next inventory omits it
+12-20 15:25:07.199 W/iDroidCamera(26823): Camera2 rejected 60 fps; retrying at 30
+12-20 15:25:07.200 I/iDroidCamera(26823): TEMP configureSession fps=30 still=false fault=paired_fail,video_fail
+12-20 15:25:07.255 I/iDroidCamera(26823): Camera2 1 preview 1920x1080 still 1920x1080 copy rotation 180 asked 1920x1080

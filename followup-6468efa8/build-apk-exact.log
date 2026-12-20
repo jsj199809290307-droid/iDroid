@@ -1,0 +1,31 @@
+警告: 未知的枚举常量 AnnotationRetention.BINARY
+  原因: 找不到kotlin.annotation.AnnotationRetention的类文件
+警告: 未知的枚举常量 AnnotationTarget.ANNOTATION_CLASS
+  原因: 找不到kotlin.annotation.AnnotationTarget的类文件
+警告: 未知的枚举常量 AnnotationTarget.CLASS
+警告: 未知的枚举常量 AnnotationTarget.FUNCTION
+警告: 未知的枚举常量 AnnotationTarget.PROPERTY_GETTER
+警告: 未知的枚举常量 AnnotationTarget.PROPERTY_SETTER
+警告: 未知的枚举常量 AnnotationTarget.CONSTRUCTOR
+警告: 未知的枚举常量 AnnotationTarget.FIELD
+警告: 未知的枚举常量 AnnotationTarget.FILE
+警告: 未知的枚举常量 AnnotationRetention.BINARY
+警告: 未知的枚举常量 AnnotationTarget.ANNOTATION_CLASS
+警告: 未知的枚举常量 AnnotationTarget.CLASS
+警告: 未知的枚举常量 AnnotationTarget.FUNCTION
+警告: 未知的枚举常量 AnnotationTarget.PROPERTY_GETTER
+警告: 未知的枚举常量 AnnotationTarget.PROPERTY_SETTER
+警告: 未知的枚举常量 AnnotationTarget.CONSTRUCTOR
+警告: 未知的枚举常量 AnnotationTarget.FIELD
+警告: 未知的枚举常量 AnnotationTarget.FILE
+注: 某些输入文件使用或覆盖了已过时的 API。
+注: 有关详细信息, 请使用 -Xlint:deprecation 重新编译。
+18 个警告
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::loadLibrary has been called by org.conscrypt.NativeLibraryUtil in an unnamed module (file:/C:/Users/17266/AppData/Local/Android/Sdk/build-tools/36.0.0/lib/apksigner.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+-rw-r--r-- 1 17266 197609 38515544 Dec 20 15:12 build/apk/idroid.apk
+build-apk.sh: version 0.11.0-44-g6468efa8 (1304)
+build-apk.sh: build/apk/idroid.apk is the app dev.idroid.panel.own

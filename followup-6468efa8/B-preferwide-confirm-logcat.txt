@@ -1,0 +1,4 @@
+12-20 15:21:51.827 I/iDroidCamera(21241): open client front=false wide=false tele=false
+12-20 15:21:51.893 I/iDroidCamera(21241): TEMP capabilityLens=ultra sourceId=0 zoom=0.6
+12-20 15:21:52.036 I/iDroidCamera(21241): Camera2 0 preview 1920x1080 still 4096x3072 copy rotation 0 zoom 0.6 fps 60 asked 1920x1080
+12-20 15:21:55.043 I/iDroidCamera(21241): stream ended

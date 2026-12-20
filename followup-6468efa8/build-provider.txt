@@ -1,0 +1,4 @@
+ISP.mediacapture 116736 d1afe9ee676c50f7e978a5ee10d805559871476c18e54cf5e89051c698f68a97
+CameraOutputsTest 94976 4950a9160bdd452adc2f19b3deae71e2c337ab3082f810234cdda3150cf167eb
+/c/Users/17266/Documents/Zcode/Workspaces/iDroid/build/tmp/camera-6468efa8/ISP.mediacapture:  Mach-O 64-bit arm64e (caps: PAC00) dynamically linked shared library, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|NO_REEXPORTED_DYLIBS>
+/c/Users/17266/Documents/Zcode/Workspaces/iDroid/build/tmp/camera-6468efa8/CameraOutputsTest: Mach-O 64-bit arm64e (caps: PAC00) executable, flags:<NOUNDEFS|DYLDLINK|TWOLEVEL|PIE>

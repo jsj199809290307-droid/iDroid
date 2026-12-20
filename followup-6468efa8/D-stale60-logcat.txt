@@ -1,0 +1,12 @@
+12-20 15:25:19.224 I/iDroidCamera(26823): TEMP capabilityLens=tele sourceId=4 zoom=1.1287676
+12-20 15:25:19.224 I/iDroidCamera(26823): TEMP configureSession fps=30 still=true fault=stale60_fail
+12-20 15:25:19.271 I/iDroidCamera(26823): Camera2 4 preview 1920x1080 still 4080x3060 copy rotation 0 zoom 1.1287676 asked 1920x1080
+12-20 15:25:20.487 I/iDroidCamera(26823): TEMP applyFps requested=60 was=30 session=true
+12-20 15:25:20.487 I/iDroidCamera(26823): frame rate 60
+12-20 15:25:20.489 I/iDroidCamera(26823): TEMP configureSession fps=60 still=true fault=stale60_fail
+12-20 15:25:20.622 I/iDroidCamera(26823): TEMP applyFps requested=30 was=60 session=false
+12-20 15:25:20.623 I/iDroidCamera(26823): frame rate 30
+12-20 15:25:20.993 I/iDroidCamera(26823): TEMP onConfigureFailed configFps=60 clientFps=30
+12-20 15:25:20.994 I/iDroidCamera(26823): TEMP configureSession fps=30 still=true fault=stale60_fail
+12-20 15:25:20.999 I/iDroidCamera(26823): Camera2 4 preview 1920x1080 still 4080x3060 copy rotation 0 zoom 1.1287676 asked 1920x1080
+12-20 15:25:24.278 I/iDroidCamera(26823): stream ended
