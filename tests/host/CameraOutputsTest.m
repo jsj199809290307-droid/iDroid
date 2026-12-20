@@ -138,6 +138,7 @@ static void test_largest_output_shape(void) {
 }
 
 static void init_stream(void);
+static FILE *small_frames(bool zeroTimestamps);
 
 static void test_larger_output_restarts(void) {
   @autoreleasepool {
@@ -365,6 +366,66 @@ static void test_stopped_resize_does_not_reopen(void) {
   }
 }
 
+static void test_incomplete_restart_retries_on_properties(void) {
+  @autoreleasepool {
+    memset(&state, 0, sizeof(state));
+    init_stream();
+    CFTypeRef stream = CFSTR("incomplete-restart-retry");
+    state.device = "/dev/null";
+    state.port = CFRetain(CFSTR("PortTypeFront"));
+    state.session = 7;
+    state.restartPending = true;
+    int err = start_stream_at(stream, 7, true);
+    assert(err != 0 && state.restartPending);
+
+    // Each incomplete setter keeps the retry pending. The last one publishes a
+    // complete configuration and starts a fresh pump, which reaches EOF on /dev/null.
+    set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)@{
+        @"PrimaryScaler": @{@"PixelBufferHandler": ^(CVPixelBufferRef image, CMTime pts) {
+          assert(false);
+        }}});
+    set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)@{
+        @"PrimaryScaler": configuration(16, 16)});
+    set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)@{@"PrimaryScaler": @YES});
+    pthread_mutex_lock(&state.lock);
+    while (state.pumping)
+      pthread_cond_wait(&state.done, &state.lock);
+    pthread_mutex_unlock(&state.lock);
+    assert(state.session == 8 && state.control == 0 && !state.restartPending);
+    assert(state.shapeWidth == 16 && state.shapeHeight == 16);
+    stream_dispose(stream);
+  }
+}
+
+static void test_incompatible_larger_output_discards(void) {
+  @autoreleasepool {
+    memset(&state, 0, sizeof(state));
+    init_stream();
+    CFTypeRef stream = CFSTR("incompatible-larger-output");
+    state.port = CFRetain(CFSTR("PortTypeFront"));
+    state.shapeWidth = 1920;
+    state.shapeHeight = 1080;
+    set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)@{
+        @"PrimaryScaler": @{@"PixelBufferHandler": ^(CVPixelBufferRef image, CMTime pts) {
+          assert(false);  // a 1080p60 frame must not be enlarged into the UHD pool
+        }}});
+    set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)@{
+        @"PrimaryScaler": configuration(3840, 2160)});
+    set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)@{@"PrimaryScaler": @YES});
+    set(stream, CFSTR("MaximumFrameRate"), (CFTypeRef)@60);
+
+    FILE *input = small_frames(false);
+    rewind(input);
+    state.control = dup(fileno(input)) + 1;
+    state.pumping = true;
+    pump(CFRetain(stream), dup(fileno(input)), state.session, CFSTR("PortTypeFront"));
+    fclose(input);
+    assert(state.rateBoundary);  // keep waiting for the UHD30 rate instead of emitting frames
+    stream_dispose(stream);
+    assert(!state.rateBoundary);
+  }
+}
+
 static void test_stop_after_open_before_publication(void) {
   @autoreleasepool {
     memset(&state, 0, sizeof(state));
@@ -579,6 +640,8 @@ int main(void) {
     test_smaller_high_rate_output_restarts(true, true);
     test_larger_output_before_first_frame();
     test_stopped_resize_does_not_reopen();
+    test_incomplete_restart_retries_on_properties();
+    test_incompatible_larger_output_discards();
     test_stop_after_open_before_publication();
     test_rate_boundary_restarts();
     test_incomplete_output_keeps_rate_boundary();
