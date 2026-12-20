@@ -1286,6 +1286,9 @@ final class CameraLink implements Closeable {
             // What became of the frames, and what the two steps of one took. Camera handler only.
             private int taken, dropped;
             private long packNs, packMax, writeNs, writeMax, reported = SystemClock.elapsedRealtime();
+            private int windowFrames;
+            private long windowStart = SystemClock.elapsedRealtime();
+            private boolean downgrading;
 
             @Override public void onImageAvailable(ImageReader source) {
                 if (current != client || (source != reader && source != stillReader)) return;
@@ -1342,6 +1345,21 @@ final class CameraLink implements Closeable {
             private void report() {
                 long now = SystemClock.elapsedRealtime();
                 boolean watched = tag == 0 && client.fps > 30;
+                if (watched) {
+                    windowFrames++;
+                    long window = now - windowStart;
+                    if (!downgrading && window >= 1500) {
+                        if ((long) windowFrames * 4000 < (long) client.fps * 3 * window) {
+                            int asked = client.fps;
+                            downgrading = true;
+                            Log.w("iDroidCamera", "Camera2 delivered " + windowFrames + " frames in " + window
+                                    + " ms at " + asked + " fps; retrying at 30");
+                            handler.post(() -> applyFps(client, 30));
+                        }
+                        windowFrames = 0;
+                        windowStart = now;
+                    }
+                }
                 if ((!watched && dropped == 0) || now - reported < 1000) return;
                 Log.i("iDroidCamera", "frames " + (taken + dropped) + ", dropped " + dropped
                         + ": packed in " + (taken > 0 ? packNs / taken / 1000 : 0) + " us (max " + packMax / 1000
