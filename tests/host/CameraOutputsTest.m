@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // On macOS: clang tests/host/CameraOutputsTest.m -framework Foundation -framework CoreMedia
 //   -framework CoreVideo -framework Accelerate -o /tmp/camera-outputs && /tmp/camera-outputs
+#include <fcntl.h>
+// Intercept only the included provider's open; the implementation below calls the real one.
+#define open camera_test_open
+int camera_test_open(const char *path, int flags);
 #import "../../guest/camera/provider.m"
+#undef open
 #include <assert.h>
 
 // Stand in for the private object factory. The pump and pixel pools are real.
@@ -11,6 +16,29 @@ const void *FigCaptureDeviceGetClassID(void) { abort(); }
 const void *FigCaptureStreamGetClassID(void) { abort(); }
 int CMDerivedObjectCreate(CFAllocatorRef a, const void *b, const void *c, CFTypeRef *d) { abort(); }
 bool cameraEncoderStarting(void) { return false; }
+
+static pthread_mutex_t open_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t open_cv = PTHREAD_COND_INITIALIZER;
+static bool block_open, open_entered, allow_open_return;
+static CFTypeRef conditional_stream;
+static int conditional_result;
+
+int camera_test_open(const char *path, int flags) {
+  if (block_open) {
+    pthread_mutex_lock(&open_lock);
+    open_entered = true;
+    pthread_cond_broadcast(&open_cv);
+    while (!allow_open_return)
+      pthread_cond_wait(&open_cv, &open_lock);
+    pthread_mutex_unlock(&open_lock);
+  }
+  return open(path, flags);
+}
+
+static void *conditional_open(void *unused) {
+  conditional_result = start_stream_at(conditional_stream, 0, true);
+  return NULL;
+}
 
 static NSDictionary *configuration(int width, int height) {
   NSDictionary *attrs = @{(id)kCVPixelBufferWidthKey: @(width),
@@ -206,6 +234,43 @@ static void test_stopped_resize_does_not_reopen(void) {
   }
 }
 
+static void test_stop_after_open_before_publication(void) {
+  @autoreleasepool {
+    memset(&state, 0, sizeof(state));
+    init_stream();
+    CFTypeRef stream = CFSTR("stop-after-open");
+    state.device = "/dev/null";
+    state.port = CFRetain(CFSTR("PortTypeFront"));
+    set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)@{
+        @"PrimaryScaler": @{@"PixelBufferHandler": ^(CVPixelBufferRef image, CMTime pts) {}}});
+    set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)@{
+        @"PrimaryScaler": configuration(16, 16)});
+    set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)@{@"PrimaryScaler": @YES});
+
+    block_open = true;
+    open_entered = allow_open_return = false;
+    conditional_stream = stream;
+    conditional_result = 0;
+    pthread_t worker;
+    assert(!pthread_create(&worker, NULL, conditional_open, NULL));
+    pthread_mutex_lock(&open_lock);
+    while (!open_entered)
+      pthread_cond_wait(&open_cv, &open_lock);
+    pthread_mutex_unlock(&open_lock);
+    // The provider has an Android socket but has not published it. Stop advances the session.
+    stop_stream(stream);
+    pthread_mutex_lock(&open_lock);
+    allow_open_return = true;
+    pthread_cond_broadcast(&open_cv);
+    pthread_mutex_unlock(&open_lock);
+    pthread_join(worker, NULL);
+    block_open = false;
+    assert(conditional_result != 0);
+    assert(state.session == 1 && state.control == 0 && !state.pumping);
+    stream_dispose(stream);
+  }
+}
+
 static void init_stream(void) {
   assert(!state.lockInit && !state.properties);
   pthread_mutex_init(&state.lock, NULL);
@@ -275,6 +340,7 @@ int main(void) {
     test_larger_output_restarts();
     test_larger_output_before_first_frame();
     test_stopped_resize_does_not_reopen();
+    test_stop_after_open_before_publication();
     test_zero_timestamps();
     test_zero_timestamps();  // A fresh stream starts its own source-frame clock.
     puts("camera timestamps: existing NV12 outputs, zero and nonzero source times, reopen: OK");

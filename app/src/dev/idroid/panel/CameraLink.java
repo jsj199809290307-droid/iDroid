@@ -28,6 +28,10 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
 import android.util.Log;
 import android.view.Surface;
 import java.io.Closeable;
@@ -53,6 +57,7 @@ final class CameraLink implements Closeable {
     static final String PREFER_WIDE = "iphone_prefer_ultra_wide";
     private static final String HIGH_RATE_REJECTED = "camera_high_rate_rejected";
     private static final String HIGH_RATE_CONFIRMED = "camera_high_rate_confirmed";
+    private static final String HIGH_RATE_SLOW = "camera_high_rate_slow";
     static final int REQUEST = 71;
     private final Activity activity;
     private final HandlerThread thread = new HandlerThread("camera-frames");
@@ -77,8 +82,8 @@ final class CameraLink implements Closeable {
         volatile int fps = 30;
         /** The shape of the guest's first video output, when it announced one. */
         Size wanted;
-        /** The standard size the inventory offered for 60 fps, not the possibly cropped reader. */
-        Size offered60;
+        /** The negotiated dimensions actually exercised by a high-rate session. */
+        Size rateSize;
         // Camera handler only: the high-rate measurement belongs to one configured session.
         int rateGeneration, rateConfig, rateWindowFrames;
         long rateWindowStart;
@@ -99,6 +104,7 @@ final class CameraLink implements Closeable {
     private LocalSocket bound;
     private LocalServerSocket listener;
     private volatile Client current;
+    private long nextClientOrder, currentClientOrder;
     private final List<LocalSocket> encoders = new ArrayList<>();
     private volatile boolean closed;
     private volatile boolean paused;
@@ -188,6 +194,8 @@ final class CameraLink implements Closeable {
             }
             // 9: the back camera at its telephoto zoom ratio, the telephoto stream.
             if (mode != 5 && mode != 6 && mode != 7 && mode != 9) return;
+            final long order;
+            synchronized (this) { order = ++nextClientOrder; }
             // The guest announces the stream's frame rate and output shape right after opening
             // the device. An older provider sends nothing here: wait briefly and keep Android's
             // defaults.
@@ -196,7 +204,7 @@ final class CameraLink implements Closeable {
             Size wanted = null;
             Control control = new Control();
             socket.setSoTimeout(0);
-            for (long wait = 1000; waitBytes(in, wait); wait = 100) {
+            for (long wait = 1000; waitBytes(socket, wait); wait = 100) {
                 readControl(in, control);
                 if (control.kind == Control.RATE) initialFps = control.fps;
                 else if (control.kind == Control.SHAPE) wanted = new Size(control.width, control.height);
@@ -210,9 +218,10 @@ final class CameraLink implements Closeable {
             client.wanted = wanted;
             Client previous;
             synchronized (this) {
-                if (closed) return;
+                if (closed || order < currentClientOrder) return;
                 previous = current;
                 current = client;
+                currentClientOrder = order;
             }
             if (previous != null) {
                 // The replacement may leave before open() releases the old camera.
@@ -255,19 +264,22 @@ final class CameraLink implements Closeable {
         }
     }
 
-    // True when the stream has something to read within wait milliseconds. A LocalSocket's
-    // read timeout ends in EAGAIN, an IOException, not in a SocketTimeoutException: look
-    // before reading instead of reading with a timeout.
-    private static boolean waitBytes(java.io.InputStream in, long wait) throws IOException {
+    // Wait for control bytes, but also for hangup/error. available() == 0 cannot distinguish
+    // a live older provider with no control message from a canceled resize's closed peer; poll
+    // does, and readControl then gets EOF before this peer can replace the current camera.
+    private static boolean waitBytes(LocalSocket socket, long wait) throws IOException {
+        StructPollfd p = new StructPollfd();
+        p.fd = socket.getFileDescriptor();
+        p.events = (short) (OsConstants.POLLIN | OsConstants.POLLHUP | OsConstants.POLLERR);
+        StructPollfd[] fds = {p};
         long until = SystemClock.elapsedRealtime() + wait;
         for (;;) {
-            if (in.available() > 0) return true;
             long left = until - SystemClock.elapsedRealtime();
             if (left <= 0) return false;
-            try { Thread.sleep(Math.min(left, 10L)); }
-            catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
+            try {
+                if (Os.poll(fds, (int) Math.min(left, 100L)) != 0) return true;
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) throw new IOException(e);
             }
         }
     }
@@ -319,7 +331,7 @@ final class CameraLink implements Closeable {
         // A raw 120 fps probe says nothing about the 60 fps formats this profile advertises.
         if (fps != 60) return;
         String id = camera != null ? camera.getId() : client.sentCameraId;
-        rejectHighRate(activity, id, client.offered60);
+        rejectHighRate(activity, id, client.rateSize);
     }
 
     /** Camera handler only. One shared high-rate rejection path, including initial setup. */
@@ -341,10 +353,21 @@ final class CameraLink implements Closeable {
         }
     }
 
+    private void invalidateRateMeasurement(Client client) {
+        // Invalidate immediately, not only when the replacement finishes configuring: an
+        // outstanding callback from the previous rate must not enter the new measurement.
+        client.rateConfig++;
+        client.rateWindowFrames = 0;
+        client.rateWindowStart = 0;
+        client.rateDowngrading = false;
+        client.rateConfirmed = false;
+    }
+
     /** Camera handler thread. Android fixes the frame-rate range when a session is configured. */
     private void applyFps(Client client, int fps) {
         if (current != client || activeClient != client) return;
         if (client.fps == fps) return;
+        invalidateRateMeasurement(client);
         client.fps = fps;
         Log.i("iDroidCamera", "frame rate " + fps);
         if (session == null || paused || closed) return;
@@ -434,7 +457,6 @@ final class CameraLink implements Closeable {
                             Log.i("iDroidCamera", "opened camera " + device.getId() + " current=" + (current == client));
                             camera = device;
                             sourceInfo = source.info;
-                            client.offered60 = video60Size(activity, source.id, source.info, source.sizes);
                             cameraRotation = rotation;
                             zoomRatio = source.zoom;
                             copyRotation = softwareRotation;
@@ -577,7 +599,11 @@ final class CameraLink implements Closeable {
         java.util.Set<String> confirmed = new java.util.HashSet<>(
                 prefs.getStringSet(HIGH_RATE_CONFIRMED, java.util.Collections.emptySet()));
         confirmed.remove(key);
-        prefs.edit().putStringSet(HIGH_RATE_REJECTED, rejected).putStringSet(HIGH_RATE_CONFIRMED, confirmed).apply();
+        java.util.Set<String> slow = new java.util.HashSet<>(
+                prefs.getStringSet(HIGH_RATE_SLOW, java.util.Collections.emptySet()));
+        slow.remove(key);
+        prefs.edit().putStringSet(HIGH_RATE_REJECTED, rejected).putStringSet(HIGH_RATE_CONFIRMED, confirmed)
+                .putStringSet(HIGH_RATE_SLOW, slow).apply();
         Log.w("iDroidCamera", "60 fps rejected for " + key + "; the next inventory omits it");
     }
 
@@ -586,8 +612,29 @@ final class CameraLink implements Closeable {
         SharedPreferences prefs = context.getSharedPreferences("panel", Context.MODE_PRIVATE);
         java.util.Set<String> confirmed = new java.util.HashSet<>(
                 prefs.getStringSet(HIGH_RATE_CONFIRMED, java.util.Collections.emptySet()));
-        if (confirmed.add(highRateKey(id, size)))
-            prefs.edit().putStringSet(HIGH_RATE_CONFIRMED, confirmed).apply();
+        java.util.Set<String> slow = new java.util.HashSet<>(
+                prefs.getStringSet(HIGH_RATE_SLOW, java.util.Collections.emptySet()));
+        boolean hadSlow = slow.remove(highRateKey(id, size));
+        if (confirmed.add(highRateKey(id, size)) || hadSlow)
+            prefs.edit().putStringSet(HIGH_RATE_CONFIRMED, confirmed).putStringSet(HIGH_RATE_SLOW, slow).apply();
+    }
+
+    // A low-rate window is only a performance fallback, not proof that the mode is impossible.
+    // Remember one bad session; only a repeat rejects the combination and removes a previous
+    // confirmation. A later good session clears that suspicion.
+    private void noteHighRateUnderdelivery(Client client, int fps) {
+        if (fps != 60) return;
+        String id = camera != null ? camera.getId() : client.sentCameraId;
+        if (id == null || client.rateSize == null) return;
+        SharedPreferences prefs = activity.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        if (highRateSetContains(activity, HIGH_RATE_SLOW, id, client.rateSize)) {
+            rejectHighRate(activity, id, client.rateSize);
+            return;
+        }
+        java.util.Set<String> slow = new java.util.HashSet<>(
+                prefs.getStringSet(HIGH_RATE_SLOW, java.util.Collections.emptySet()));
+        slow.add(highRateKey(id, client.rateSize));
+        prefs.edit().putStringSet(HIGH_RATE_SLOW, slow).apply();
     }
 
     private static Range<Integer> supportedFpsRange(CameraCharacteristics info, int fps) {
@@ -1217,6 +1264,7 @@ final class CameraLink implements Closeable {
                     : frameSize(client.wanted, copyRotation, source.sizes, previewSize(activity, source.sizes));
             if (preview == null) preview = still;
             reader = makeReader(client, out, preview, 0);
+            client.rateSize = new Size(reader.getWidth(), reader.getHeight());
             if (!still.equals(preview))
                 stillReader = makeReader(client, out, still, 1);
             try { configureSession(client); }
@@ -1231,6 +1279,35 @@ final class CameraLink implements Closeable {
             if (e instanceof CameraAccessException || e instanceof IllegalStateException) lose();
             else disconnect(client.socket);
         }
+    }
+
+    // Called by this high-rate configuration's capture callback, with the camera's sensor
+    // timestamp. It deliberately measures camera delivery, not socket-write completion: a
+    // downstream stall or a failed write must not become a persistent capability verdict.
+    private void noteHighRateFrame(Client client, int opened, int config, int fps, long timestamp) {
+        if (current != client || activeClient != client || fps <= 30 || client.fps != fps
+                || client.rateGeneration != opened || client.rateConfig != config) return;
+        if (timestamp <= 0) timestamp = SystemClock.elapsedRealtimeNanos();
+        if (client.rateWindowStart == 0) client.rateWindowStart = timestamp;
+        client.rateWindowFrames++;
+        long windowNs = timestamp - client.rateWindowStart;
+        if (client.rateDowngrading || windowNs < 1500000000L) return;
+        long frames = client.rateWindowFrames;
+        long windowMs = windowNs / 1000000L;
+        if (frames * 4000000000L < (long) fps * 3 * windowNs) {
+            client.rateDowngrading = true;
+            Log.w("iDroidCamera", "Camera2 delivered " + frames + " frames in " + windowMs
+                    + " ms at " + fps + " fps; retrying at 30");
+            noteHighRateUnderdelivery(client, fps);
+            applyFps(client, 30);
+            return;
+        }
+        if (!client.rateConfirmed) {
+            client.rateConfirmed = true;
+            if (camera != null) confirmHighRate(activity, camera.getId(), client.rateSize);
+        }
+        client.rateWindowFrames = 0;
+        client.rateWindowStart = timestamp;
     }
 
     private void configureSession(Client client) throws CameraAccessException {
@@ -1263,15 +1340,8 @@ final class CameraLink implements Closeable {
                     return;
                 }
                 if (fps > 30) {
-                    // A reader survives rate changes: the measurement starts with this
-                    // configured session's first completed frame, never with an earlier
-                    // 30 fps preview's elapsed time.
+                    invalidateRateMeasurement(client);
                     client.rateGeneration = opened;
-                    client.rateConfig++;
-                    client.rateWindowFrames = 0;
-                    client.rateWindowStart = 0;
-                    client.rateDowngrading = false;
-                    client.rateConfirmed = false;
                 }
                 try {
                     ImageReader still = stillReader != null ? stillReader : reader;
@@ -1292,18 +1362,23 @@ final class CameraLink implements Closeable {
                     // Frames are flagged unsharpened once the camera says it switched its edge
                     // enhancement off: what the first capture result of this stream reports.
                     client.unsharpened = false;
+                    final int rateToken = client.rateConfig;
                     CameraCaptureSession.CaptureCallback sharpening = fps > 30
                             ? new CameraCaptureSession.CaptureCallback() {
                         boolean answered; // camera handler only
                         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest request,
                                                                 TotalCaptureResult result) {
-                            if (answered) return;
-                            answered = true;
-                            Integer edge = result.get(CaptureResult.EDGE_MODE);
-                            boolean off = edge != null && edge == CaptureResult.EDGE_MODE_OFF;
-                            if (off) client.unsharpened = true;
-                            Log.i("iDroidCamera", "camera sharpening " + (off ? "off" : "left on (" + edge + ")")
-                                    + " at " + fps + " fps");
+                            if (!answered) {
+                                answered = true;
+                                Integer edge = result.get(CaptureResult.EDGE_MODE);
+                                boolean off = edge != null && edge == CaptureResult.EDGE_MODE_OFF;
+                                if (off) client.unsharpened = true;
+                                Log.i("iDroidCamera", "camera sharpening " + (off ? "off" : "left on (" + edge + ")")
+                                        + " at " + fps + " fps");
+                            }
+                            Long timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP);
+                            noteHighRateFrame(client, opened, rateToken, fps,
+                                    timestamp != null ? timestamp : SystemClock.elapsedRealtimeNanos());
                         }
                     } : null;
                     configured.setRepeatingRequest(preview, sharpening, handler);
@@ -1430,35 +1505,7 @@ final class CameraLink implements Closeable {
             // got: how the frames went and which step was slow. Camera handler only.
             private void report() {
                 long now = SystemClock.elapsedRealtime();
-                boolean watched = tag == 0 && client.fps > 30 && client.rateGeneration == generation;
-                if (watched) {
-                    if (client.rateWindowStart == 0) client.rateWindowStart = now;
-                    client.rateWindowFrames++;
-                    long window = now - client.rateWindowStart;
-                    if (!client.rateDowngrading && window >= 1500) {
-                        int asked = client.fps;
-                        int config = client.rateConfig;
-                        if ((long) client.rateWindowFrames * 4000 < (long) asked * 3 * window) {
-                            client.rateDowngrading = true;
-                            Log.w("iDroidCamera", "Camera2 delivered " + client.rateWindowFrames + " frames in " + window
-                                    + " ms at " + asked + " fps; retrying at 30");
-                            recordHighRateRejection(client, asked);
-                            handler.post(() -> {
-                                // A replaced session, a newer rate or another camera client
-                                // must not be downgraded by this old measurement.
-                                if (current == client && activeClient == client && client.fps == asked
-                                        && client.rateGeneration == generation && client.rateConfig == config)
-                                    applyFps(client, 30);
-                            });
-                        } else if (!client.rateConfirmed) {
-                            client.rateConfirmed = true;
-                            if (camera != null)
-                                confirmHighRate(activity, camera.getId(), client.offered60);
-                        }
-                        client.rateWindowFrames = 0;
-                        client.rateWindowStart = now;
-                    }
-                }
+                boolean watched = tag == 0 && client.fps > 30;
                 if ((!watched && dropped == 0) || now - reported < 1000) return;
                 Log.i("iDroidCamera", "frames " + (taken + dropped) + ", dropped " + dropped
                         + ": packed in " + (taken > 0 ? packNs / taken / 1000 : 0) + " us (max " + packMax / 1000

@@ -44,6 +44,7 @@ struct Encoder {
   CMVideoFormatDescriptionRef format;
   uint8_t configuredHeader[16 * 4]; /* the admitted or current MediaCodec configuration */
   bool propertiesChecked;
+  bool sourceStarted; /* once a source frame is submitted, the socket/format stay fixed */
   uint8_t *pixels;
   dispatch_queue_t queue;
   dispatch_semaphore_t slots;
@@ -115,7 +116,9 @@ static void copyString(CFTypeRef value, char *out, size_t capacity) {
 static int setProperty(CFTypeRef object, CFStringRef key, CFTypeRef value) {
   struct Encoder *e = CMBaseObjectGetDerivedStorage(object);
   if (!e || !key || !value) return 0;
-  e->propertiesChecked = false;
+  // Only VideoToolbox's pre-first-frame properties may trigger reconfiguration. A later
+  // runtime change must not replace the socket/format while earlier replies are outstanding.
+  if (!e->sourceStarted) e->propertiesChecked = false;
   double number = 0;
   if (CFEqual(key, CFSTR("ExpectedFrameRate")) && numberValue(value, &number))
     e->expectedFps = number;
@@ -441,6 +444,7 @@ static void adoptConfiguration(struct Encoder *e, struct Encoder *candidate) {
 // Android codec is open at a time; if the final configuration fails, reopen the configuration
 // that already passed the black-frame admission test rather than failing the recording.
 static bool configureFinalProperties(struct Encoder *e) {
+  if (e->sourceStarted) return true;  // one codec and format for the recording's lifetime
   uint8_t wanted[16 * 4];
   buildHeader(e, wanted, 0);
   if (!memcmp(wanted, e->configuredHeader, sizeof wanted)) return true;
@@ -480,6 +484,7 @@ static int encode(CFTypeRef object, void *source, CVPixelBufferRef pixel, CMTime
     if (!ready) return kVTVideoEncoderMalfunctionErr;
     e->propertiesChecked = true;
   }
+  e->sourceStarted = true;
   bool sync = [((NSDictionary *)options)[(id)kVTEncodeFrameOptionKey_ForceKeyFrame] boolValue];
   // Don't stall upstream processing on a codec round trip. Bound the number
   // of outstanding replies and preserve submission order through flush.

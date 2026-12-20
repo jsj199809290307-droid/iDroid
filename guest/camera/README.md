@@ -32,9 +32,10 @@ height of its video consumer's buffer pool (the viewfinder's where there is
 none), and 0x03 with the counts of frames read, given to the capture graph and
 left without a pixel buffer. CameraLink chooses a supported AE range ending at
 the requested rate, preferring a fixed range, and rebuilds at 30 fps if Camera2
-rejects a high-rate session. Its underdelivery measurement starts with each
-configured high-rate session's first completed frame and is discarded if that
-session is replaced. It streams
+rejects a high-rate session. Its underdelivery measurement uses the current
+configuration's capture callbacks and sensor timestamps, never socket-write
+completion. A single low-rate session only marks the combination suspect;
+a repeat rejects it, while a later good session clears that suspicion. It streams
 frames in the announced shape where the camera lists it for YUV, up to
 3840x2160. A larger video consumer joining a running preview makes the provider
 discard the old-size frame and reconnect with a new shape handshake; smaller
