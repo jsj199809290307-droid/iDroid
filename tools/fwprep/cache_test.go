@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -1591,6 +1592,86 @@ func TestCameraInventoryInCachePatchStamp(t *testing.T) {
 		if got := stamp(c.inventory); got != c.want {
 			t.Errorf("%s: stamp %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// An interrupted A-to-B inventory transition must not leave A's completion stamp able to
+// bypass recovery when the inventory returns to A. The fake static patch keeps this test
+// independent of firmware bytes; the camera inventory still drives every stamp version.
+func TestCachePatchStampCannotBypassInterruptedInventory(t *testing.T) {
+	oldCode, oldPatches, oldWriter := codePatches, activePatches, writeCachePatchStamp
+	defer func() { codePatches, activePatches, writeCachePatchStamp = oldCode, oldPatches, oldWriter }()
+
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	dir := filepath.Join(root, "System", "Library", "Caches", "com.apple.dyld")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const addr = uint64(0x180000400)
+	original, replacement := uint32(0xD503201F), uint32(0x52800020)
+	raw := make([]byte, 4)
+	le.PutUint32(raw, original)
+	sum := sha256.Sum256(raw)
+	codePatches = []codePatch{{addr: addr, expect: []uint32{original}, words: []uint32{replacement},
+		sum: hex.EncodeToString(sum[:])}}
+
+	cache := make([]byte, 0x2000)
+	copy(cache, "dyld_v1  arm64e")
+	id, err := hex.DecodeString(strings.Repeat("ab", 16)) // not the phone: only the static patch
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(cache[0x58:], id)
+	le.PutUint32(cache[0x10:], 0x100)
+	le.PutUint32(cache[0x14:], 1)
+	le.PutUint64(cache[0x100:], 0x180000000)
+	le.PutUint64(cache[0x108:], 0x1000)
+	le.PutUint64(cache[0x110:], 0x1000)
+	le.PutUint32(cache[0x1000+addr-0x180000000:], original)
+	if err := os.WriteFile(filepath.Join(dir, "dyld_shared_cache_arm64e"), cache, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inventory := filepath.Join(base, "camera-capabilities.json")
+	setInventory := func(zoom string) {
+		t.Helper()
+		data := fmt.Sprintf(`{"Back Telephoto Camera":{"DisplayZoom":%s}}`, zoom)
+		if err := os.WriteFile(inventory, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writes := 0
+	writeCachePatchStamp = func(path string, data []byte) error {
+		writes++
+		if writes == 2 {
+			return errors.New("interrupted before the completion stamp")
+		}
+		return writeFileAtomic(path, data)
+	}
+	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
+
+	setInventory("3.2")
+	if err := refreshCachePatches(root); err != nil {
+		t.Fatal(err)
+	}
+	setInventory("2.5")
+	if err := refreshCachePatches(root); err == nil {
+		t.Fatal("the injected stamp interruption did not fail")
+	}
+	if _, err := os.Stat(stamp); !os.IsNotExist(err) {
+		t.Fatalf("the old A stamp survived the interrupted A-to-B transition: %v", err)
+	}
+
+	setInventory("3.2")
+	if err := refreshCachePatches(root); err != nil {
+		t.Fatalf("returning to A did not recover: %v", err)
+	}
+	if writes != 3 {
+		t.Fatalf("completion-stamp writes = %d, want the A-to-A recovery pass too", writes)
+	}
+	if b, err := os.ReadFile(stamp); err != nil || string(b) != "phone-11|camera|t3.2\n" {
+		t.Fatalf("recovered A stamp = %q, %v", b, err)
 	}
 }
 

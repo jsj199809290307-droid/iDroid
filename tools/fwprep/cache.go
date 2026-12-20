@@ -2189,6 +2189,9 @@ const (
 	phoneCachePatchVersion = "phone-11\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: the cameras' zoom points, 60 fps and 4K video formats
 )
 
+// Injectable for an interruption test at the final completion-stamp write.
+var writeCachePatchStamp = writeFileAtomic
+
 func refreshCachePatches(root string) error {
 	if isMac(root) {
 		return nil // refreshMacCachePatches
@@ -2221,6 +2224,11 @@ func refreshCachePatches(root string) error {
 	if b, err := os.ReadFile(stamp); err == nil && string(b) == version {
 		return nil
 	}
+	// The old completion stamp must not survive any part of a new transition. In particular,
+	// returning to its inventory after an interruption must still enter patchCache for recovery.
+	if err := os.Remove(stamp); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	if err := patchCache(dir); err != nil {
 		return err
 	}
@@ -2230,7 +2238,7 @@ func refreshCachePatches(root string) error {
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(stamp, []byte(version))
+	return writeCachePatchStamp(stamp, []byte(version))
 }
 
 // The images that have PACGA (iOS 27.2.1's: 732 of them).

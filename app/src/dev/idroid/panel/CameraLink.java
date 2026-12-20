@@ -539,48 +539,50 @@ final class CameraLink implements Closeable {
                           Math.min(1080, Math.min(w, h)));
     }
 
-    // The shape the guest asked for, when the camera has it among its YUV sizes and it is no
-    // larger than 1080p: frames in that shape spare the guest's scaler the cut and scale of
-    // every frame. The sensor lies on its side, so the stream has the turned shape when the
-    // frames are turned in software here. UHD (up to 3840x2160) is allowed for the 4K30
-    // recording mode when Camera2 lists that exact YUV size.
+    // Resolve the actual Camera2 reader for a guest's requested recording shape. Inventory
+    // eligibility and high-rate history use this same source, so a display fallback can never
+    // make a rejection name a different resolution from the advertised mode.
+    private static Size sourceSize(Size wanted, int rotation, Size[] sizes) {
+        if (wanted == null || sizes == null) return null;
+        int[][] dimensions = new int[sizes.length][2];
+        for (int i = 0; i < sizes.length; i++) {
+            dimensions[i][0] = sizes[i].getWidth();
+            dimensions[i][1] = sizes[i].getHeight();
+        }
+        int index = CameraGeometry.sourceIndex(wanted.getWidth(), wanted.getHeight(), rotation, dimensions);
+        return index < 0 ? null : sizes[index];
+    }
+
     private static Size frameSize(Size wanted, int rotation, Size[] sizes, Size fallback) {
-        if (wanted == null || fallback == null || (wanted.getWidth() & 1) != 0 || (wanted.getHeight() & 1) != 0
-                || (long) wanted.getWidth() * wanted.getHeight() > 3840L * 2160L) return fallback;
-        Size stream = rotation == 90 || rotation == 270 ? new Size(wanted.getHeight(), wanted.getWidth()) : wanted;
-        for (Size size : sizes)
-            if (size.equals(stream)) return stream;
-        return fallback;
+        Size source = sourceSize(wanted, rotation, sizes);
+        return source != null ? source : fallback;
+    }
+
+    private static int softwareRotation(CameraCharacteristics info) {
+        Integer mount = info.get(CameraCharacteristics.SENSOR_ORIENTATION);
+        int degrees = mount == null ? 0 : (mount + 270) % 360;
+        Integer rotation = scalerRotation(info, degrees);
+        return rotation != null && rotation != CaptureRequest.SCALER_ROTATE_AND_CROP_NONE ? 0 : degrees;
+    }
+
+    private static Size recordingSourceSize(CameraCharacteristics info, Size[] sizes, Size wanted) {
+        return sourceSize(wanted, softwareRotation(info), sizes);
     }
 
     // The size of the continuous (repeating) stream, as opposed to the still burst's: the
     // profile's video formats are advertised from it, never from the still size. Check the
     // standard recording sizes directly, independently of the display and of the viewfinder's
-    // crop heuristic. UHD is offered only where Camera2 streams that YUV output at 30 fps or
-    // faster (not a 1080p upscale), and is left out on memory-constrained phones. The preview
+    // crop heuristic. Eligibility checks the actual reader selected by frameSize: UHD therefore
+    // needs a real turned source after a software quarter-turn, never a landscape crop enlarged
+    // back into the recording pool. UHD is left out on memory-constrained phones. The preview
     // size remains the conservative fallback for a camera with none of the standard sizes.
-    private static boolean softwareQuarterTurn(CameraCharacteristics info) {
-        Integer mount = info.get(CameraCharacteristics.SENSOR_ORIENTATION);
-        int degrees = mount == null ? 0 : (mount + 270) % 360;
-        Integer rotation = scalerRotation(info, degrees);
-        int softwareRotation = rotation != null && rotation != CaptureRequest.SCALER_ROTATE_AND_CROP_NONE
-                ? 0 : degrees;
-        return softwareRotation == 90 || softwareRotation == 270;
-    }
-
     private static Size videoSize(Context context, CameraCharacteristics info, Size[] sizes) {
         Size[] standard = {new Size(3840, 2160), new Size(1920, 1080), new Size(1280, 720)};
         boolean constrained = constrainedMemory(context);
         for (Size size : standard) {
             if (constrained && size.equals(standard[0])) continue;
-            if (size.equals(standard[0]) && softwareQuarterTurn(info)
-                    && !recordingSizeAt(info, sizes, new Size(2160, 3840), 34000000L)) {
-                // After a quarter turn the guest's usable crop cannot come from landscape UHD:
-                // it would be enlarged back into the recording pool. Offer UHD only with the
-                // actual turned source; the inventory and frameSize use the same contract.
-                continue;
-            }
-            if (recordingSizeAt(info, sizes, size, 34000000L)) return size;
+            Size reader = recordingSourceSize(info, sizes, size);
+            if (reader != null && recordingSizeAt(info, sizes, reader, 34000000L)) return size;
         }
         return previewSize(context, sizes);
     }
@@ -589,11 +591,12 @@ final class CameraLink implements Closeable {
     // a previously measured good stream makes a confirmed choice. Incomplete metadata can only
     // make a provisional trial: the Xiaomi 14 Pro lists 33.3 ms and 30 fps ranges although its
     // 1080p60 stream works. A rejection or measured underdelivery is persisted per camera id and
-    // size, so that combination is not offered by the next inventory/profile preparation.
+    // actual reader size, so that combination is not offered by the next inventory preparation.
     private static boolean video60Eligible(Context context, String id, CameraCharacteristics info,
                                            Size[] sizes, Size size) {
-        return recordingSizeAt(info, sizes, size, 34000000L)
-                && !highRateSetContains(context, HIGH_RATE_REJECTED, id, size);
+        Size reader = recordingSourceSize(info, sizes, size);
+        return reader != null && recordingSizeAt(info, sizes, reader, 34000000L)
+                && !highRateSetContains(context, HIGH_RATE_REJECTED, id, reader);
     }
 
     private static Size video60Size(Context context, String id, CameraCharacteristics info, Size[] sizes) {
@@ -612,6 +615,7 @@ final class CameraLink implements Closeable {
     }
 
     private static boolean highRateConfirmed(Context context, String id, CameraCharacteristics info, Size size) {
+        if (size == null) return false;
         if (highRateSetContains(context, HIGH_RATE_CONFIRMED, id, size)) return true;
         Range<Integer> ae = selectFpsRange(info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES), 60);
         StreamConfigurationMap map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
@@ -712,7 +716,8 @@ final class CameraLink implements Closeable {
         Size sixty = video60Size(context, id, info, sizes);
         if (sixty != null) {
             lens.put("video60Width", sixty.getWidth()).put("video60Height", sixty.getHeight());
-            lens.put("video60Confirmed", highRateConfirmed(context, id, info, sixty));
+            Size reader = recordingSourceSize(info, sizes, sixty);
+            lens.put("video60Confirmed", highRateConfirmed(context, id, info, reader));
         }
         // Independent eligibility, not a maximum that would recreate a rejected smaller mode.
         lens.put("video60_720", video60Eligible(context, id, info, sizes, new Size(1280, 720)));
