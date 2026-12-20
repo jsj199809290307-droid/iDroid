@@ -1,0 +1,21 @@
+--------- beginning of main
+12-20 10:57:27.063 31521 31579 I iDroidCamera: open client front=false wide=false tele=false
+12-20 10:57:27.101 31521 31579 I iDroidCamera: opened camera 0 current=true
+12-20 10:57:27.218 31521 31579 I iDroidCamera: Camera2 0 preview 1440x1080 still 4096x3072 copy rotation 0 fps 120
+12-20 10:57:27.477 31521 31579 I iDroidCamera: camera sharpening off at 120 fps
+12-20 10:57:28.146 31521 31579 I iDroidCamera: frames 22, dropped 0: packed in 1280 us (max 19493), written in 716 us (max 3794)
+12-20 10:57:28.644 31521 31579 W iDroidCamera: Camera2 delivered 37 frames in 1542 ms at 120 fps; retrying at 30
+12-20 10:57:28.645 31521 31579 I iDroidCamera: frame rate 30
+12-20 10:57:28.938 31521 31579 I iDroidCamera: Camera2 0 preview 1440x1080 still 4096x3072 copy rotation 0
+12-20 10:57:32.387 31521  4852 W iDroidCamera: Capture connection closed
+12-20 10:57:32.387 31521  4852 W iDroidCamera: java.io.IOException: Connection reset by peer
+12-20 10:57:32.387 31521  4852 W iDroidCamera: 	at android.net.LocalSocketImpl.readba_native(Native Method)
+12-20 10:57:32.387 31521  4852 W iDroidCamera: 	at android.net.LocalSocketImpl.-$$Nest$mreadba_native(LocalSocketImpl.java:0)
+12-20 10:57:32.387 31521  4852 W iDroidCamera: 	at android.net.LocalSocketImpl$SocketInputStream.read(LocalSocketImpl.java:110)
+12-20 10:57:32.387 31521  4852 W iDroidCamera: 	at dev.idroid.panel.own.LocalSocketInput.read(LocalSocketInput.java:30)
+12-20 10:57:32.387 31521  4852 W iDroidCamera: 	at dev.idroid.panel.own.CameraLink.readControl(CameraLink.java:277)
+12-20 10:57:32.387 31521  4852 W iDroidCamera: 	at dev.idroid.panel.own.CameraLink.handleClient(CameraLink.java:218)
+12-20 10:57:32.387 31521  4852 W iDroidCamera: 	at dev.idroid.panel.own.CameraLink.lambda$serve$0$dev-idroid-panel-own-CameraLink(CameraLink.java:151)
+12-20 10:57:32.387 31521  4852 W iDroidCamera: 	at dev.idroid.panel.own.CameraLink$$ExternalSyntheticLambda1.run(D8$$SyntheticClass:0)
+12-20 10:57:32.387 31521  4852 W iDroidCamera: 	at java.lang.Thread.run(Thread.java:1572)
+12-20 10:57:32.387 31521  4852 I iDroidCamera: stream ended

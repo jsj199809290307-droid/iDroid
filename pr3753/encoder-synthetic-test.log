@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  File "C:\Users\17266\Documents\Zcode\Workspaces\iDroid\spikes\camera\test-encoder.py", line 55, in <module>
+    data = record(args.package, w, h, colors, pause=attempt == 0)
+  File "C:\Users\17266\Documents\Zcode\Workspaces\iDroid\spikes\camera\test-encoder.py", line 26, in record
+    raise ValueError("Invalid AVC parameter set")
+ValueError: Invalid AVC parameter set

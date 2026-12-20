@@ -1,0 +1,32 @@
+--------- beginning of main
+12-20 01:31:15.870 13264 21248 I iDroidCamera: provider: 180 frames in, 179 given to the capture graph, no buffer for 0
+12-20 01:31:16.543 13264 21418 I iDroidEncoder: c2.qti.avc.encoder ready 1920x1080 30 fps 18662400 bit/s 1s key, color 0/0/0/0, profile 0, entropy 0
+12-20 01:31:16.548 13264 21448 I iDroidEncoder: c2.qti.avc.encoder encoded 0 frames
+12-20 01:31:16.728 13264 21450 I iDroidEncoder: c2.qti.avc.encoder ready 1920x1080 30 fps 15303168 bit/s 1s key, color 1/1/1/0, profile 3, entropy 2
+12-20 01:31:17.859 13264 21248 I iDroidCamera: provider: 240 frames in, 238 given to the capture graph, no buffer for 1
+12-20 01:31:19.883 13264 21248 I iDroidCamera: provider: 300 frames in, 298 given to the capture graph, no buffer for 1
+12-20 01:31:21.869 13264 21248 I iDroidCamera: provider: 360 frames in, 358 given to the capture graph, no buffer for 1
+12-20 01:31:23.858 13264 21248 I iDroidCamera: provider: 420 frames in, 418 given to the capture graph, no buffer for 1
+12-20 01:31:25.086 13264 21494 I iDroidEncoder: c2.qti.avc.encoder encoded 263 frames
+12-20 01:31:25.863 13264 21248 I iDroidCamera: provider: 480 frames in, 478 given to the capture graph, no buffer for 1
+12-20 01:31:27.858 13264 21248 I iDroidCamera: provider: 540 frames in, 538 given to the capture graph, no buffer for 1
+12-20 01:31:29.857 13264 21248 I iDroidCamera: provider: 600 frames in, 598 given to the capture graph, no buffer for 1
+12-20 01:31:31.858 13264 21248 I iDroidCamera: provider: 660 frames in, 658 given to the capture graph, no buffer for 1
+12-20 01:31:33.860 13264 21248 I iDroidCamera: provider: 720 frames in, 718 given to the capture graph, no buffer for 1
+12-20 01:31:35.859 13264 21248 I iDroidCamera: provider: 780 frames in, 778 given to the capture graph, no buffer for 1
+12-20 01:31:37.861 13264 21248 I iDroidCamera: provider: 840 frames in, 838 given to the capture graph, no buffer for 1
+12-20 01:31:39.863 13264 21248 I iDroidCamera: provider: 900 frames in, 898 given to the capture graph, no buffer for 1
+12-20 01:31:41.857 13264 21248 I iDroidCamera: provider: 960 frames in, 958 given to the capture graph, no buffer for 1
+12-20 01:31:43.864 13264 21248 I iDroidCamera: provider: 1020 frames in, 1018 given to the capture graph, no buffer for 1
+12-20 01:31:45.856 13264 21248 I iDroidCamera: provider: 1080 frames in, 1078 given to the capture graph, no buffer for 1
+12-20 01:31:47.850 13264 21248 I iDroidCamera: provider: 1140 frames in, 1138 given to the capture graph, no buffer for 1
+12-20 01:31:49.848 13264 21248 I iDroidCamera: provider: 1200 frames in, 1198 given to the capture graph, no buffer for 1
+12-20 01:31:51.858 13264 21248 I iDroidCamera: provider: 1260 frames in, 1258 given to the capture graph, no buffer for 1
+12-20 01:31:53.850 13264 21248 I iDroidCamera: provider: 1320 frames in, 1318 given to the capture graph, no buffer for 1
+12-20 01:31:55.850 13264 21248 I iDroidCamera: provider: 1380 frames in, 1378 given to the capture graph, no buffer for 1
+12-20 01:31:57.852 13264 21248 I iDroidCamera: provider: 1440 frames in, 1438 given to the capture graph, no buffer for 1
+12-20 01:31:59.849 13264 21248 I iDroidCamera: provider: 1500 frames in, 1498 given to the capture graph, no buffer for 1
+12-20 01:32:01.855 13264 21248 I iDroidCamera: provider: 1560 frames in, 1558 given to the capture graph, no buffer for 1
+12-20 01:32:03.854 13264 21248 I iDroidCamera: provider: 1620 frames in, 1618 given to the capture graph, no buffer for 1
+12-20 01:32:05.848 13264 21248 I iDroidCamera: provider: 1680 frames in, 1678 given to the capture graph, no buffer for 1
+12-20 01:32:07.856 13264 21248 I iDroidCamera: provider: 1740 frames in, 1738 given to the capture graph, no buffer for 1

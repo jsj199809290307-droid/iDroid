@@ -1,0 +1,4 @@
+no touches of the user's in the last 150 s
+link mode 5: preview 1440x1080 still 4096x3072, asked 120 fps, reader delay 0 ms
+  frames 17 (16 stills; first 10 left out), 3691043192.309 s, 0.00 fps; interval median -3976459849518.6 ms, min -360011988576.8, max 646276407939.9; 2 over 1.5x
+exit 0

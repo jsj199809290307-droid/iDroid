@@ -1,0 +1,5 @@
+--------- beginning of main
+12-20 10:53:09.345 26091 30293 I iDroidEncoder: DEBUG parameterSet csd-0 pos 0 raw 000000016764001facb402802dd3506060506d0a1350
+12-20 10:53:09.346 26091 30293 I iDroidEncoder: DEBUG parameterSet csd-1 pos 0 raw 0000000168ee06f2c0
+12-20 10:53:09.347 26091 30293 I iDroidEncoder: c2.qti.avc.encoder ready 1280x720 30 fps 8294400 bit/s 1s key, color 0/0/0/0, profile 0, entropy 0
+12-20 10:53:09.352 26091 30322 I iDroidEncoder: c2.qti.avc.encoder encoded 0 frames

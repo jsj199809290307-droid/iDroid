@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  File "C:\Users\17266\Documents\Zcode\Workspaces\iDroid\build\tmp\test-encoder-reject-8k.py", line 55, in <module>
+    data = record(args.package, w, h, colors, pause=attempt == 0)
+  File "C:\Users\17266\Documents\Zcode\Workspaces\iDroid\build\tmp\test-encoder-reject-8k.py", line 21, in record
+    raise RuntimeError("Hardware encoder unavailable")
+RuntimeError: Hardware encoder unavailable
