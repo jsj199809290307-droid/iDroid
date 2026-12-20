@@ -11,7 +11,10 @@ def record(package, width, height, colors, pause):
     command = ["adb", "shell", "-T", "run-as", package, "toybox", "nc", "-W", "8", "-U", "files/camera.sock"]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as link:
         try:
-            link.stdin.write(struct.pack(">BII", 8, width, height))
+            # Mode 8, then the IENC v1 handshake: width, height, 30 fps, bitrate, keyframe
+            # seconds, AVC codec, and unspecified profile/level/entropy/color fields.
+            fields = (8, 0x49454E43, 1, width, height, 30, width * height * 9, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0)
+            link.stdin.write(struct.pack(">B" + "I" * 16, *fields))
             link.stdin.flush()
             sizes = link.stdout.read(8)
             if len(sizes) != 8:

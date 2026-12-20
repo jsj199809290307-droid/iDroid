@@ -3,6 +3,7 @@
 #include <jni.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <string.h>
 
@@ -141,6 +142,68 @@ JNIEXPORT jboolean JNICALL Java_dev_idroid_panel_VideoFrames_reduce(JNIEnv* env,
     return JNI_FALSE;
   scale(out, planeY, w, h, 0);
   scale(out + luma, planeU, w, h / 2, 1);
+  return JNI_TRUE;
+}
+
+// Packs Camera2 YUV_420_888 planes into NV12 at dst[start..]. Unrotated frame, luma
+// pixel stride 1 and chroma pixel stride 2 (interleaved or separate Cb/Cr views): the
+// even bytes of the chroma rows hold the samples, and vld2q/st2q gather and pair them.
+JNIEXPORT jboolean JNICALL Java_dev_idroid_panel_CameraYuv_pack(JNIEnv* env, jclass type,
+    jbyteArray dst, jint start, jint width, jint height,
+    jobject y, jint yPos, jint yRow, jint yPixel,
+    jobject u, jint uPos, jint uRow, jint uPixel,
+    jobject v, jint vPos, jint vRow, jint vPixel) {
+  (void)type;
+  if (width <= 0 || height <= 0 || width > 4096 || height > 4096 || (width & 1) || (height & 1) ||
+      yPixel != 1 || uPixel != 2 || vPixel != 2 ||
+      yRow < width || uRow < width - 1 || vRow < width - 1 || start < 0)
+    return JNI_FALSE;
+  uint8_t* py = (*env)->GetDirectBufferAddress(env, y);
+  uint8_t* pu = (*env)->GetDirectBufferAddress(env, u);
+  uint8_t* pv = (*env)->GetDirectBufferAddress(env, v);
+  jlong yCap = (*env)->GetDirectBufferCapacity(env, y);
+  jlong uCap = (*env)->GetDirectBufferCapacity(env, u);
+  jlong vCap = (*env)->GetDirectBufferCapacity(env, v);
+  if (!py || !pu || !pv || yPos < 0 || uPos < 0 || vPos < 0 ||
+      (jlong)yPos + (jlong)(height - 1) * yRow + width > yCap)
+    return JNI_FALSE;
+  int rows = height / 2;
+  if ((jlong)uPos + (jlong)(rows - 1) * uRow + (width - 1) > uCap ||
+      (jlong)vPos + (jlong)(rows - 1) * vRow + (width - 1) > vCap)
+    return JNI_FALSE;
+  jlong luma = (jlong)width * height, frame = luma + luma / 2;
+  if (start + frame > (*env)->GetArrayLength(env, dst)) return JNI_FALSE;
+  uint8_t* out = (*env)->GetPrimitiveArrayCritical(env, dst, NULL);
+  if (!out) return JNI_FALSE;
+  py += yPos;
+  uint8_t* dy = out + start;
+  if (yRow == width)
+    memcpy(dy, py, (size_t)luma);
+  else
+    for (int row = 0; row < height; ++row)
+      memcpy(dy + (size_t)row * width, py + (size_t)row * yRow, (size_t)width);
+  const uint8_t* ub = pu + uPos;
+  const uint8_t* vb = pv + vPos;
+  uint8_t* du = dy + luma;
+  for (int row = 0; row < rows; ++row) {
+    const uint8_t* su = ub + (size_t)row * uRow;
+    const uint8_t* sv = vb + (size_t)row * vRow;
+    uint8_t* d = du + (size_t)row * width;
+    int i = 0;
+    if (row + 1 < rows) {
+      for (; i + 32 <= width; i += 32) {
+        uint8x16x2_t a = vld2q_u8(su + i);
+        uint8x16x2_t b = vld2q_u8(sv + i);
+        uint8x16x2_t o = {{a.val[0], b.val[0]}};
+        vst2q_u8(d + i, o);
+      }
+    }
+    for (; i + 2 <= width; i += 2) {
+      d[i] = su[i];
+      d[i + 1] = sv[i];
+    }
+  }
+  (*env)->ReleasePrimitiveArrayCritical(env, dst, out, 0);
   return JNI_TRUE;
 }
 
