@@ -569,7 +569,7 @@ static int set(CFTypeRef o, CFStringRef k, CFTypeRef v) {
     bool crossing = state->control && ((previousFps <= 30) != (fps <= 30));
     if (crossing) state->rateBoundary = true;
     state->outputsChanged = true;
-    bool defer = crossing;
+    bool defer = crossing || state->rateBoundary;
     if (state->control && state->shapeWidth && fps > 30) {
       bool hasStill = false;
       NSArray *current = stream_outputs(state->properties, &hasStill, false);
@@ -605,6 +605,7 @@ static int stop_stream(CFTypeRef stream) {
   state->torchOnDeadlineNs = 0;
   state->torchStatusValid = false;
   state->hasStillOutput = false;
+  state->rateBoundary = false;
   pthread_mutex_unlock(&state->lock);
   if (tfd >= 0) close(tfd);
   if (fd >= 0) {
@@ -781,26 +782,29 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
           outputs = [stream_outputs(state->properties, &state->hasStillOutput, false) retain];
           state->outputsChanged = false;
           bool rateBoundary = state->rateBoundary;
-          state->rateBoundary = false;
           uint32_t width = 0, height = 0;
           output_shape(outputs, &width, &height);
           uint64_t oldArea = (uint64_t)state->shapeWidth * state->shapeHeight;
           uint64_t newArea = (uint64_t)width * height;
+          int requestedFps = stream_requested_fps_locked(state);
           bool larger = newArea > oldArea;
-          bool smallerHighRate = newArea < oldArea && stream_requested_fps_locked(state) > 30;
-          if (!state->shapeWidth) {
+          bool smallerHighRate = newArea < oldArea && requestedFps > 30;
+          bool compatibleRate = requestedFps <= 30 || newArea < (uint64_t)3840 * 2160;
+          if (!width || !height) {
+            // Separate handler/pool updates can leave no usable output for a frame.
+            // Keep the pending transition and retry the restored properties next frame.
+            discard = true;
+            state->outputsChanged = true;
+          } else if (!state->shapeWidth) {
             // CameraOutputsTest starts the pump directly; production announces this at start.
             state->shapeWidth = width;
             state->shapeHeight = height;
-          } else if (width && height && (larger || smallerHighRate || rateBoundary)) {
-            // A larger recording consumer cannot be fed by scaling this connection's frames.
-            // A smaller high-rate consumer also needs its own geometry: keeping a UHD reader
-            // would ask Camera2 for UHD60 after the guest selected 1080p60. A same-shape rate
-            // boundary reopens so Android can apply its saved still/video combination. At
-            // 30 fps, smaller data outputs continue to share the current source.
-            // Fig sets the three output dictionaries separately. Until the startup set is
-            // complete, discard rather than upscale; reopen only once start_stream can take
-            // that same complete set.
+          } else if ((larger || smallerHighRate || rateBoundary) && compatibleRate) {
+            // Never reopen UHD at 60 fps while a rate-first transition is still waiting
+            // for its smaller pool. A compatible larger/smaller output, or a same-shape
+            // rate boundary, reopens with the new rate and shape. At 30 fps, smaller data
+            // outputs continue to share the current source. Fig sets its dictionaries
+            // separately: discard until the complete startup set is available.
             bool startingStill = false;
             NSArray *complete = stream_outputs(state->properties, &startingStill, true);
             if (complete.count) {
@@ -808,7 +812,6 @@ static void pump(CFTypeRef stream, int fd, uint64_t session, CFStringRef port) {
             } else {
               discard = true;
               state->outputsChanged = true;  // retry as the remaining properties arrive
-              state->rateBoundary = rateBoundary;
             }
           }
         }
@@ -982,6 +985,7 @@ static int start_stream_at(CFTypeRef stream, uint64_t requiredSession, bool cond
   state->hasPumpThread = false;
   state->shapeWidth = width;
   state->shapeHeight = height;
+  state->rateBoundary = false;  // the replacement handshake carries the pending rate
   stream_send_fps_locked(state);
   stream_send_shape_locked(state, width, height);
   CFRetain(stream);

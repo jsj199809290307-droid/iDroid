@@ -196,7 +196,8 @@ static void test_larger_output_restarts(void) {
   }
 }
 
-static void test_smaller_high_rate_output_restarts(bool rateFirst) {
+static void test_smaller_high_rate_output_restarts(bool rateFirst, bool splitSetters) {
+  assert(!splitSetters || rateFirst);
   @autoreleasepool {
     memset(&state, 0, sizeof(state));
     init_stream();
@@ -211,12 +212,16 @@ static void test_smaller_high_rate_output_restarts(bool rateFirst) {
     FrameHandler preview = ^(CVPixelBufferRef image, CMTime pts) {
       assert(CVPixelBufferGetWidth(image) == 3840 && CVPixelBufferGetHeight(image) == 2160);
       if (++previews == 1) {
-        // Replace UHD30 with 1080p60 after the first frame. No old UHD frame may enter
-        // the smaller pool, and the reopened connection must request both new properties.
-        // Neither setter order may send 60 fps to the outgoing UHD socket.
+        // Replace UHD30 with 1080p60. Neither setter order may send 60 fps to the
+        // outgoing UHD socket. In split mode the pump gets one UHD frame between setters.
         if (rateFirst) set(stream, CFSTR("MaximumFrameRate"), (CFTypeRef)@60);
+        else set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)hdConfigs);
+        if (!splitSetters) {
+          if (rateFirst) set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)hdConfigs);
+          else set(stream, CFSTR("MaximumFrameRate"), (CFTypeRef)@60);
+        }
+      } else if (previews == 2 && splitSetters) {
         set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)hdConfigs);
-        if (!rateFirst) set(stream, CFSTR("MaximumFrameRate"), (CFTypeRef)@60);
       }
     };
     set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)@{
@@ -239,7 +244,8 @@ static void test_smaller_high_rate_output_restarts(bool rateFirst) {
     size_t length = 3840 * 2160 * 3 / 2;
     uint8_t *pixels = malloc(length);
     memset(pixels, 42, length);
-    for (int i = 0; i < 2; ++i) {
+    int frameCount = splitSetters ? 3 : 2;
+    for (int i = 0; i < frameCount; ++i) {
       uint8_t tag = 0;
       int64_t ts = 1000000000LL + i * 33333333LL;
       assert(fwrite(&tag, 1, 1, input) == 1);
@@ -259,7 +265,7 @@ static void test_smaller_high_rate_output_restarts(bool rateFirst) {
     while (state.pumping || state.shapeWidth != 1920)
       pthread_cond_wait(&state.done, &state.lock);
     pthread_mutex_unlock(&state.lock);
-    assert(previews == 1);  // the second UHD frame was discarded before the 1080p pool
+    assert(previews == (splitSetters ? 2 : 1));  // no old UHD frame enters the 1080p pool
     assert(state.shapeWidth == 1920 && state.shapeHeight == 1080);
 
     uint8_t handshake[14];
@@ -441,8 +447,10 @@ static void test_rate_boundary_restarts(void) {
     __block int previews = 0;
     FrameHandler preview = ^(CVPixelBufferRef image, CMTime pts) {
       assert(CVPixelBufferGetWidth(image) == 16 && CVPixelBufferGetHeight(image) == 16);
-      if (++previews == 1)
+      if (++previews == 1) {
         set(stream, CFSTR("MaximumFrameRate"), (CFTypeRef)@60);
+        set(stream, CFSTR("MinimumFrameRate"), (CFTypeRef)@60);  // repeated setter stays deferred
+      }
     };
     set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)@{
         @"PrimaryScaler": @{@"PixelBufferHandler": [[preview copy] autorelease]}});
@@ -504,6 +512,34 @@ static void test_rate_boundary_restarts(void) {
   }
 }
 
+static void test_incomplete_output_keeps_rate_boundary(void) {
+  @autoreleasepool {
+    memset(&state, 0, sizeof(state));
+    init_stream();
+    CFTypeRef stream = CFSTR("incomplete-rate-boundary");
+    state.port = CFRetain(CFSTR("PortTypeFront"));
+    state.shapeWidth = state.shapeHeight = 16;
+    state.rateBoundary = true;
+    set(stream, CFSTR("VideoOutputHandlers"), (CFTypeRef)@{
+        @"PrimaryScaler": @{@"PixelBufferHandler": ^(CVPixelBufferRef image, CMTime pts) {
+          assert(false);  // an output without a pool cannot receive frames
+        }}});
+    set(stream, CFSTR("VideoOutputConfigurations"), (CFTypeRef)@{});
+    set(stream, CFSTR("VideoOutputsEnabled"), (CFTypeRef)@{@"PrimaryScaler": @YES});
+    set(stream, CFSTR("MaximumFrameRate"), (CFTypeRef)@60);
+
+    FILE *input = small_frames(false);
+    rewind(input);
+    state.control = dup(fileno(input)) + 1;
+    state.pumping = true;
+    pump(CFRetain(stream), dup(fileno(input)), state.session, CFSTR("PortTypeFront"));
+    fclose(input);
+    assert(state.rateBoundary);  // an empty intermediate snapshot must not lose the deferred rate
+    stream_dispose(stream);
+    assert(!state.rateBoundary);  // stop cancels a transition that never reached a replacement
+  }
+}
+
 static void test_zero_timestamps(void) {
   init_stream();
   CFTypeRef stream = CFSTR("zero-timestamps");
@@ -538,12 +574,14 @@ int main(void) {
     test_dynamic_outputs();
     test_largest_output_shape();
     test_larger_output_restarts();
-    test_smaller_high_rate_output_restarts(false);
-    test_smaller_high_rate_output_restarts(true);
+    test_smaller_high_rate_output_restarts(false, false);
+    test_smaller_high_rate_output_restarts(true, false);
+    test_smaller_high_rate_output_restarts(true, true);
     test_larger_output_before_first_frame();
     test_stopped_resize_does_not_reopen();
     test_stop_after_open_before_publication();
     test_rate_boundary_restarts();
+    test_incomplete_output_keeps_rate_boundary();
     test_zero_timestamps();
     test_zero_timestamps();  // A fresh stream starts its own source-frame clock.
     puts("camera timestamps: existing NV12 outputs, zero and nonzero source times, reopen: OK");
